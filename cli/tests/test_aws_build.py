@@ -79,6 +79,10 @@ class AwsBuildTests(unittest.TestCase):
             p = repo / filename
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b'fixture\n')
+        for phase in ('common', 'rootfs', 'initrd'):
+            path = repo / f'veritee-os/mkosi/aws/{phase}/mkosi.extra/etc/build-input'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(phase.encode() + b'\n')
         helper = repo / 'veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist'
         helper.parent.mkdir(parents=True, exist_ok=True)
         helper.write_bytes(b'fixture\n')
@@ -112,6 +116,9 @@ class AwsBuildTests(unittest.TestCase):
             self.assertEqual(record['inputs']['build/snp-os.sh'], os_release.digest(b'fixture\n'))
             shared_root = 'veritee-os/mkosi/rootfs/mkosi.repart/10-root.conf'
             self.assertEqual(record['inputs'][shared_root], os_release.digest((ROOT / shared_root).read_bytes()))
+            for phase in ('common', 'rootfs', 'initrd'):
+                path = f'veritee-os/mkosi/aws/{phase}/mkosi.extra/etc/build-input'
+                self.assertEqual(record['inputs'][path], os_release.digest(phase.encode() + b'\n'))
             self.assertEqual(record['artifacts'][0]['sha256'], os_release.digest(b'AWS disk'))
             self.assertFalse((output / 'pcrs.json').exists())
             self.assertFalse((output / 'os-build.json').exists())
@@ -155,7 +162,7 @@ else:
     print('fixture report')
 ''')
             tool.chmod(0o755)
-            source = ROOT / 'veritee-os/mkosi/aws/mkosi.extra/usr/local/bin/veritee-snp-report'
+            source = ROOT / 'veritee-os/mkosi/aws/rootfs/mkosi.extra/usr/local/bin/veritee-snp-report'
             # Substitute only the device check in this test; there is no SNP hardware here.
             collector = root / 'collector'
             collector.write_text(source.read_text().replace('/dev/sev-guest', '/dev/null'))

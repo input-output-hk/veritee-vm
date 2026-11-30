@@ -250,16 +250,21 @@ RUN cargo build --release --locked --no-default-features --target x86_64-unknown
     install -D -m 0644 LICENSE /out/snpguest.LICENSE && \
     rm -rf target /root/.cargo/registry
 
+FROM os-boot-project AS aws-os-project
+COPY veritee-os/config-aws.yaml veritee-os/config-aws.debug.yaml /
+# Shared package inputs apply to both phases; phase overrides are applied last.
+COPY veritee-os/mkosi/aws/common /rootfs
+COPY veritee-os/mkosi/aws/common /initrd
+COPY --chmod=0755 veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist /rootfs/mkosi.extra/usr/lib/veritee/mount-persist
+COPY veritee-os/mkosi/aws/rootfs /rootfs
+COPY veritee-os/mkosi/aws/initrd /initrd
+
 FROM mkosi-builder AS aws-snp-os-builder
-COPY --from=os-boot-project / /src/project
-COPY veritee-os/config-aws.yaml /src/project/config-aws.yaml
-COPY veritee-os/config-aws.debug.yaml /src/project/config-aws.debug.yaml
-COPY veritee-os/mkosi/aws /src/project/rootfs
-COPY veritee-os/mkosi/aws/mkosi.pkgmngr /src/project/initrd/mkosi.pkgmngr
 COPY --from=verified-docker-apt /workdir/docker-packages /src/project/docker-packages
-COPY --chmod=0755 veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist /src/project/rootfs/mkosi.extra/usr/lib/veritee/mount-persist
 COPY --chmod=0755 --from=aws-snp-tool /out/snpguest /src/project/rootfs/mkosi.extra/usr/local/bin/snpguest
 COPY --from=aws-snp-tool /out/snpguest.LICENSE /src/project/rootfs/mkosi.extra/usr/share/doc/snpguest/LICENSE
+# Project files may also override a generated file at the same relative path.
+COPY --from=aws-os-project / /src/project
 COPY build/snp-os.sh /usr/local/bin/build-snp-os
 WORKDIR /workdir
 ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]

@@ -144,7 +144,7 @@ class DebugOsProfileTests(unittest.TestCase):
 
 class AwsOsProfileTests(unittest.TestCase):
     def test_every_requested_aws_package_has_an_exact_version_in_the_snapshot_lock(self):
-        lock = REPO_ROOT / 'veritee-os/mkosi/aws/mkosi.pkgmngr/etc/apt/preferences.d/10-veritee-aws.pref'
+        lock = REPO_ROOT / 'veritee-os/mkosi/aws/common/mkosi.pkgmngr/etc/apt/preferences.d/10-veritee-aws.pref'
         versions = {}
         for stanza in lock.read_text().split('\n\n'):
             fields = dict(line.split(': ', 1) for line in stanza.splitlines()
@@ -177,7 +177,8 @@ class AwsOsProfileTests(unittest.TestCase):
         )
         self.assertFalse((REPO_ROOT / 'veritee-os/mkosi/aws/mkosi.repart').exists())
         self.assertFalse((REPO_ROOT / 'veritee-os/mkosi/aws/mkosi.conf.j2').exists())
-        self.assertIn('COPY --from=os-boot-project / /src/project', dockerfile)
+        self.assertIn('FROM os-boot-project AS aws-os-project', dockerfile)
+        self.assertIn('COPY --from=aws-os-project / /src/project', dockerfile)
         root = (ROOTFS / 'mkosi.repart/10-root.conf').read_text()
         self.assertIn('Format=squashfs', root)
         self.assertIn('Verity=data', root)

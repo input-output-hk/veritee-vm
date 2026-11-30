@@ -57,7 +57,7 @@ def check_inputs(repo, action, app_dir=None, os_dir=None):
         required += ['veritee-os/docker-apt/verify.py']
     elif action == 'aws-snp-base':
         required += ['veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
-                     'veritee-os/mkosi/aws/mkosi.extra/usr/local/bin/veritee-snp-report']
+                     'veritee-os/mkosi/aws/rootfs/mkosi.extra/usr/local/bin/veritee-snp-report']
     elif action in ('app', 'extend'):
         required += ['build/app-disk.sh', 'build/app-images.conf.j2', 'veritee-os/app-disk/run.d/main', 'veritee-os/app-disk/setup.d/main',
                      'veritee-os/app-disk/10-app.conf', 'veritee-os/app-disk/11-app-verity.conf',

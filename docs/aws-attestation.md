@@ -50,8 +50,23 @@ for temporary writes. Docker state and the internal TLS CA live under `/mnt/pers
 The AWS example does not include the Azure TPM helper or enforce Azure's egress
 policy. Packaging rejects those unsupported settings.
 
+AWS overrides live under `veritee-os/mkosi/aws/`:
+
+| Folder | Applies to |
+| --- | --- |
+| `common/` | Both rootfs and initrd, before phase-specific overrides |
+| `rootfs/` | Rootfs only |
+| `initrd/` | Initrd only |
+
+Each folder follows the normal mkosi project layout. For example,
+`rootfs/mkosi.extra/etc/example.conf` supplies `/etc/example.conf` in the OS,
+while the equivalent file under `initrd/` goes into the initrd. Matching paths
+replace shared defaults. Templates are rendered afterward: replace the matching
+`.j2` template or use a `mkosi.conf.d/` drop-in to change generated configuration.
+The app-disk recipe remains shared.
+
 Direct OS packages have exact versions, and the APT preferences under
-`veritee-os/mkosi/aws/mkosi.pkgmngr/` freeze the rootfs/initrd dependency closure
+`veritee-os/mkosi/aws/common/mkosi.pkgmngr/` freeze the rootfs/initrd dependency closure
 against the dated Ubuntu snapshot. Update both when changing a package.
 `build/python-build.lock` fixes the native builder's Python wheels by version
 and SHA-256; mkosi and renderer installation then run from that offline
