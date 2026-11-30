@@ -10,6 +10,7 @@ ubuntu-snp-azure/
 *Zone.Identifier
 .temenos-dapp-push-*
 .temenos/
+.veritee-build-package-cache/
 local-azure-snp*
 local-azure-tpm*
 cli/env/
@@ -22,4 +23,7 @@ temenos_app_key
 
 /local-base-os/
 /local-aws-snp/
+/local-aws-snp-debug/
+/local-aws-app/
+/local-aws-app-debug/
 !veritee-os/mkosi/aws/mkosi.extra/usr/local/

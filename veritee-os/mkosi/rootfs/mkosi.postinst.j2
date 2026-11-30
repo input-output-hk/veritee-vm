@@ -1,16 +1,47 @@
 #!/bin/bash
 
+{% if provider | default('azure') == 'aws' %}
+set -euo pipefail
+# Reject a kernel that cannot run the shared verified-root boot path.
+shopt -s nullglob
+configs=("$BUILDROOT"/boot/config-*)
+[[ -n "${configs[*]}" ]] || { echo 'Missing AWS kernel configuration' >&2; exit 1; }
+[[ "${configs[*]}" == "$BUILDROOT/boot/config-{{ kernel_version }}" ]] || { echo 'Unexpected AWS kernel version' >&2; exit 1; }
+grep -Eq '^CONFIG_SEV_GUEST=[ym]$' "${configs[@]}"
+grep -Eq '^CONFIG_AMD_MEM_ENCRYPT=y$' "${configs[@]}"
+for feature in DM_VERITY SQUASHFS OVERLAY_FS; do
+    grep -Eq "^CONFIG_${feature}=[ym]$" "${configs[@]}"
+done
+
+# Retain hashes of the installed modules and built-in module identities.
+mkdir -p "$BUILDROOT/usr/share/veritee"
+(
+    cd "$BUILDROOT"
+    find 'usr/lib/modules/{{ kernel_version }}' -type f \
+        \( -name '*.ko' -o -name '*.ko.xz' -o -name '*.ko.zst' -o -name '*.ko.gz' -o -name 'modules.builtin*' \) \
+        -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+) > "$BUILDROOT/usr/share/veritee/kernel-modules.sha256"
+test -s "$BUILDROOT/usr/share/veritee/kernel-modules.sha256"
+
+systemctl --root="$BUILDROOT" enable systemd-networkd.service systemd-resolved.service
+systemctl --root="$BUILDROOT" enable systemd-timesyncd.service apparmor.service
+{% if debug %}
+systemctl --root="$BUILDROOT" enable ssh.service
+{% else %}
+systemctl --root="$BUILDROOT" mask ssh.service ssh.socket
+{% endif %}
+systemctl --root="$BUILDROOT" enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service
+systemctl --root="$BUILDROOT" enable docker.service containerd.service veritee-persist.service veritee-app.service
+ln -sf ../run/systemd/resolve/stub-resolv.conf "$BUILDROOT/etc/resolv.conf"
+{% endif %}
+
 echo "Removing Systemd GPT auto generator"
 rm $BUILDROOT/usr/lib/systemd/system-generators/systemd-gpt-auto-generator
 
 echo "adding blacklist.conf"
 cp blacklist.conf $BUILDROOT/etc/modprobe.d/
 
-{% if debug %}
-mkdir $BUILDROOT/root/.ssh/
-echo "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDGOlXQ0Z++7BGaLFeJfb8jFQJlFQ64wQe0f/IVaFnocSPqOdsrEBhlwglJYFQO/LCNrNDwKIEdvPTlqpwMbLX/foTVMkmIH0ckGdR3p5k9YftWBBiskQ1wFIkWFq3sfiN2SbfJcUCRUWvOP7JGd/QyS30VDTGIv0uvGp3jo8hyd/9Iev9LIXed6bmHWfRwahGszxkcRDqo90L6s+e5yAcnKkk3Ia6l1+ZItbz0BFsm4k9M96U3JaZ6ZEBPBrI5jGtHZgY+O4LXbPxr1jjWZyg7dWMmQEhKKTRpSCQ+PN56wHYoqpyoDiR9OSx5IFsQsLmmJR2vfI8L95evrbMn9qqFSc/rnXOpZB+lufVN+fIE2tvlTOQTywkt5t6/Cg4oXXhfmyUESHBXXfNH9NBuJcAEpTo4uFaMNDWnTvCmR742UWesyYJtvk5UzkMUFZtShXOtl6J73k01pAjjoxem/Giv+rc1kO7aRN356JCXmk2Y51fw8JWBsGpJoSQ1iQHfyIE= knux@DESKTOP-SNQL9OO" >> $BUILDROOT/root/.ssh/authorized_keys
-sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/g' $BUILDROOT/etc/ssh/sshd_config
-{% endif %}
+
 
 rm -f "$BUILDROOT/var/log/alternatives.log" \
       "$BUILDROOT/var/log/dpkg.log" \
@@ -27,7 +58,14 @@ rm -rf "$BUILDROOT/var/cache/apt/"* 2>/dev/null || true
 rm -rf "$BUILDROOT/var/cache/debconf/"* 2>/dev/null || true
 
 rm -f "$BUILDROOT/var/lib/systemd/random-seed" 2>/dev/null || true
+{% if provider | default('azure') == 'aws' %}
+# EC2 provisioning writes per-VM identity into the volatile overlay.
+printf 'uninitialized\n' > "$BUILDROOT/etc/machine-id"
+rm -f "$BUILDROOT"/etc/ssh/ssh_host_*
+rm -rf "$BUILDROOT/var/lib/cloud"
+{% else %}
 echo "44b8a2ab629c453db82ad137d2db2a1d" > "$BUILDROOT/etc/machine-id"
+{% endif %}
 chmod 0644 "$BUILDROOT/etc/machine-id"
 rm -f "$BUILDROOT/var/lib/dbus/machine-id" 2>/dev/null || true
 ln -sf /etc/machine-id "$BUILDROOT/var/lib/dbus/machine-id" 2>/dev/null || true

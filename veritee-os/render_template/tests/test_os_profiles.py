@@ -142,5 +142,82 @@ class DebugOsProfileTests(unittest.TestCase):
             self.assertEqual(unit.readlink().as_posix(), "/etc/systemd/system/" + unit.name)
 
 
+class AwsOsProfileTests(unittest.TestCase):
+    def test_every_requested_aws_package_has_an_exact_version_in_the_snapshot_lock(self):
+        lock = REPO_ROOT / 'veritee-os/mkosi/aws/mkosi.pkgmngr/etc/apt/preferences.d/10-veritee-aws.pref'
+        versions = {}
+        for stanza in lock.read_text().split('\n\n'):
+            fields = dict(line.split(': ', 1) for line in stanza.splitlines()
+                          if ': ' in line and not line.startswith('#'))
+            if fields.get('Package') == '*':
+                self.assertEqual(fields.get('Pin-Priority'), '-1')
+            elif 'Package' in fields:
+                self.assertTrue(fields['Pin'].startswith('version '))
+                for package in fields['Package'].split():
+                    versions[package] = fields['Pin'].removeprefix('version ')
+        for name in ('config-aws.yaml', 'config-aws.debug.yaml'):
+            profile = load_profile(name)
+            self.assertEqual(profile['kernel_package'], 'linux-image-' + profile['kernel_version'])
+            for template in ('rootfs', 'initrd'):
+                with self.subTest(profile=name, template=template):
+                    config = configparser.ConfigParser(interpolation=None, strict=False)
+                    config.read_string(render_profile(REPO_ROOT / f'veritee-os/mkosi/{template}/mkosi.conf.j2', profile))
+                    for request in config['Content']['Packages'].split():
+                        if request.startswith('/repository/'):
+                            continue  # Vendored Docker .deb identities are checked before staging.
+                        self.assertIn('=', request, 'Unpinned package: ' + request)
+                        package, version = request.split('=', 1)
+                        self.assertEqual(versions.get(package), version, request)
+
+    def test_aws_uses_the_common_protected_partition_layout(self):
+        dockerfile = (REPO_ROOT / 'build/Dockerfile').read_text()
+        self.assertIn(
+            'COPY veritee-os/mkosi/rootfs/mkosi.repart /rootfs/mkosi.repart',
+            dockerfile,
+        )
+        self.assertFalse((REPO_ROOT / 'veritee-os/mkosi/aws/mkosi.repart').exists())
+        self.assertFalse((REPO_ROOT / 'veritee-os/mkosi/aws/mkosi.conf.j2').exists())
+        self.assertIn('COPY --from=os-boot-project / /src/project', dockerfile)
+        root = (ROOTFS / 'mkosi.repart/10-root.conf').read_text()
+        self.assertIn('Format=squashfs', root)
+        self.assertIn('Verity=data', root)
+        verity = (ROOTFS / 'mkosi.repart/11-root-verity.conf').read_text()
+        self.assertIn('Verity=hash', verity)
+        self.assertIn('VerityMatchKey=root', verity)
+        extension = (REPO_ROOT / 'veritee-os/mkosi/extend-os.repart/11-root-verity.conf').read_text()
+        self.assertIn('Type=root-verity', extension)
+        self.assertNotIn('{%', extension)
+
+    def test_release_and_debug_keep_verified_root_and_volatile_writes(self):
+        project = ROOTFS
+        for name in ('config-aws.yaml', 'config-aws.debug.yaml'):
+            with self.subTest(profile=name):
+                profile = load_profile(name)
+                config = render_profile(project / 'mkosi.conf.j2', profile)
+                command_line = active_setting(config, 'KernelCommandLine').split('=', 1)[1].split()
+                self.assertIn('ro', command_line)
+                self.assertIn('systemd.volatile=overlay', command_line)
+                self.assertNotIn('rw', command_line)
+                for module in ('dm-verity', 'squashfs', 'overlay'):
+                    self.assertIn(module, config)
+
+    def test_shared_templates_keep_ssh_in_debug_only_and_have_valid_shell(self):
+        project = ROOTFS
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                profile = load_profile('config-aws.debug.yaml' if debug else 'config-aws.yaml')
+                config = render_profile(project / 'mkosi.conf.j2', profile)
+                hook = render_profile(project / 'mkosi.postinst.j2', profile)
+                result = subprocess.run(['bash', '-n'], input=hook, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual('openssh-server' in config, debug)
+                self.assertEqual('enable ssh.service' in hook, debug)
+                self.assertEqual('mask ssh.service ssh.socket' in hook, not debug)
+                self.assertEqual('console=ttyS0' in active_setting(config, 'KernelCommandLine'), debug)
+                self.assertNotIn('RootPassword=root', config)
+                self.assertNotIn('tpm2-tools', config)
+                self.assertNotIn('/dev/tpm', config + hook)
+
+
 if __name__ == "__main__":
     unittest.main()

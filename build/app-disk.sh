@@ -80,7 +80,7 @@ elif [[ "$BUILD_ACTION" == extend ]]; then
     sed -i -e "s/^SizeMinBytes=.*/SizeMinBytes=$PERSIST_SIZE/" \
         -e "s/^SizeMaxBytes=.*/SizeMaxBytes=$PERSIST_SIZE/" repart/30-persist.conf
     truncate -s "$PERSIST_SIZE" persist.img
-    E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mke2fs -q -t ext4 -L persist \
+    E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mke2fs -q -t ext4 -b 4096 -I 256 -m 0 -L persist \
         -U cc428aef-829d-4387-94e8-fb81df661bd8 \
         -E lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0,hash_seed=cc428aef-829d-4387-94e8-fb81df661bd8 persist.img
 else

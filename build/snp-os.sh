@@ -2,9 +2,9 @@
 set -euo pipefail
 trap 'chown -R --no-dereference "$OUTPUT_UID:$OUTPUT_GID" /workdir' EXIT
 
-# The CLI selects one of the two Azure profiles. Build in the container's
+# The CLI selects a provider profile. Build in the container's
 # disposable filesystem; only completed artifacts are copied to /workdir/out.
-case "$OS_CONFIG" in config-azure.yaml|config-azure.debug.yaml) ;; *) exit 2 ;; esac
+case "$OS_CONFIG" in config-azure.yaml|config-azure.debug.yaml|config-aws.yaml|config-aws.debug.yaml) ;; *) exit 2 ;; esac
 case "$ATTESTATION_MODE" in maa|raw-sev-snp) ;; *) exit 2 ;; esac
 case "$ALLOW_UNBOUND_ATTESTATION" in true|false) ;; *) exit 2 ;; esac
 if [[ "$ALLOW_UNBOUND_ATTESTATION" == true && "$OS_CONFIG" != config-azure.debug.yaml ]]; then

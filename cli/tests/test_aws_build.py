@@ -16,18 +16,37 @@ SOURCE = {'commit': 'a' * 40, 'tree': 'b' * 40, 'modified': True}
 
 
 class AwsBuildTests(unittest.TestCase):
+    def test_bare_snp_project_rejects_unenforced_security_configuration(self):
+        source = ROOT / 'examples/aws-proof-server'
+        aws.validate_project(source)
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            (project / 'run.d').mkdir()
+            metadata = json.loads((source / 'metadata.json').read_text())
+            for name in ('main', 'docker-compose.yml', 'Caddyfile.template'):
+                (project / 'run.d' / name).write_bytes((source / 'run.d' / name).read_bytes())
+            for field in ('outbound', 'outbound_policy_version', 'platform_outbound', 'egress_profile'):
+                with self.subTest(field=field):
+                    (project / 'metadata.json').write_text(json.dumps({**metadata, field: []}))
+                    with self.assertRaisesRegex(ValueError, 'does not enforce'):
+                        aws.validate_project(project)
+            (project / 'metadata.json').write_text(json.dumps(metadata))
+            (project / 'run.d/docker-compose.yml').write_text('services: {app: {devices: [/dev/tpm0]}}')
+            with self.assertRaisesRegex(ValueError, 'TPM device'):
+                aws.validate_project(project)
+
     def test_cli_routes_aws_without_generating_azure_measurements(self):
         with mock.patch.object(aws, 'build_image', return_value='built') as aws_build, \
                 mock.patch.object(cli, 'write_pcr_measurements') as pcrs, \
                 mock.patch.object(cli, 'write_os_security_files') as policy:
             result = CliRunner().invoke(cli.app, ['build-base-os-image', '--provider', 'aws'])
         self.assertEqual(result.exit_code, 0, result.exception)
-        aws_build.assert_called_once_with(Path.cwd(), verbose=False, run=cli.run_native_build)
+        aws_build.assert_called_once_with(Path.cwd(), verbose=False, run=cli.run_native_build, debug=False)
         pcrs.assert_not_called()
         policy.assert_not_called()
 
     def test_incompatible_options_fail_before_starting_any_builder(self):
-        for flags in (['--azuresnp'], ['--attestation-mode', 'maa'], ['--debug'], ['--allow-unbound-attestation']):
+        for flags in (['--azuresnp'], ['--attestation-mode', 'maa'], ['--allow-unbound-attestation']):
             with self.subTest(flags=flags), mock.patch.object(aws, 'build_image') as aws_build, \
                     mock.patch.object(cli, 'run_native_build') as native:
                 result = CliRunner().invoke(cli.app, ['build-base-os-image', '--provider', 'aws', *flags])
@@ -50,12 +69,23 @@ class AwsBuildTests(unittest.TestCase):
 
     def _repository(self, directory):
         repo = Path(directory)
-        for filename in ('build/Dockerfile', 'build/aws-snp-os.sh', 'build/aws-snpguest-lock.patch',
-                         'update_systemd.sh', 'veritee-os/config-aws.yaml',
-                         'veritee-os/bootstrap/ca-certificates_20250419_all.deb'):
+        for filename in ('build/Dockerfile', 'build/snp-os.sh', 'build/aws-snpguest-lock.patch',
+                         'build/python-build.lock',
+                         'update_systemd.sh', 'veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
+                         'veritee-os/bootstrap/ca-certificates_20250419_all.deb',
+                         'veritee-os/mkosi/rootfs/mkosi.conf.j2',
+                         'veritee-os/mkosi/rootfs/mkosi.postinst.j2',
+                         'veritee-os/mkosi/rootfs/blacklist.conf'):
             p = repo / filename
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b'fixture\n')
+        helper = repo / 'veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist'
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_bytes(b'fixture\n')
+        partitions = repo / 'veritee-os/mkosi/rootfs/mkosi.repart'
+        partitions.mkdir(parents=True)
+        for name in ('00-esp.conf', '10-root.conf', '11-root-verity.conf'):
+            (partitions / name).write_bytes((ROOT / 'veritee-os/mkosi/rootfs/mkosi.repart' / name).read_bytes())
         return repo
 
     def test_build_record_retains_actual_inputs_and_separate_aws_artifacts(self):
@@ -68,6 +98,8 @@ class AwsBuildTests(unittest.TestCase):
                 output.mkdir()
                 (output / 'disk.raw').write_bytes(b'AWS disk')
                 (output / 'disk.manifest').write_text('{"packages": []}')
+                (output / 'initrd_image.cpio.zst').write_bytes(b'initrd')
+                (output / 'initrd.manifest').write_text('{"packages": []}')
                 return 'built'
             with mock.patch.object(os_release, 'source_identity', return_value=SOURCE):
                 aws.build_image(repo, verbose=False, run=execute)
@@ -77,7 +109,9 @@ class AwsBuildTests(unittest.TestCase):
             self.assertEqual(record['source'], SOURCE)
             self.assertEqual(record['attestation_device'], '/dev/sev-guest')
             self.assertEqual(record['vmpl'], 0)
-            self.assertEqual(record['inputs']['build/aws-snp-os.sh'], os_release.digest(b'fixture\n'))
+            self.assertEqual(record['inputs']['build/snp-os.sh'], os_release.digest(b'fixture\n'))
+            shared_root = 'veritee-os/mkosi/rootfs/mkosi.repart/10-root.conf'
+            self.assertEqual(record['inputs'][shared_root], os_release.digest((ROOT / shared_root).read_bytes()))
             self.assertEqual(record['artifacts'][0]['sha256'], os_release.digest(b'AWS disk'))
             self.assertFalse((output / 'pcrs.json').exists())
             self.assertFalse((output / 'os-build.json').exists())

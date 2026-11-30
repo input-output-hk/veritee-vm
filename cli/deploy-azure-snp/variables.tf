@@ -1,3 +1,26 @@
+variable "enable_debug_ssh" {
+  type        = bool
+  default     = false
+  description = "Allow SSH to a debug OS image from the explicit source."
+}
+
+variable "ssh_public_keys" {
+  type        = list(string)
+  default     = []
+  description = "Public SSH keys exposed to a debug guest through Azure metadata."
+}
+
+variable "ssh_source_cidr" {
+  type        = string
+  default     = ""
+  description = "IPv4 /32 allowed to reach debug SSH."
+
+  validation {
+    condition     = var.ssh_source_cidr == "" || (can(cidrnetmask(var.ssh_source_cidr)) && can(regex("/32$", var.ssh_source_cidr)))
+    error_message = "Debug SSH source must be a single IPv4 /32."
+  }
+}
+
 variable "resource_group_location" {
   type        = string
   default     = "westus"

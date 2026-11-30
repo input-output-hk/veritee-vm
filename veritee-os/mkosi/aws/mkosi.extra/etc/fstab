@@ -1,0 +1,1 @@
+PARTUUID=cc428aef-829d-4387-94e8-fb81df661bd8 /mnt/persist ext4 defaults,nofail,x-systemd.device-timeout=5 0 2

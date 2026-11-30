@@ -1,9 +1,11 @@
 [Unit]
-Description=start ssh
+Description=Start debug SSH with the deployment public keys
 Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=oneshot
+ExecStartPre=/usr/bin/python3 /usr/lib/veritee/azure-debug-ssh.py
 ExecStart=/usr/bin/systemctl start ssh.service
 RemainAfterExit=yes
 

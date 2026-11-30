@@ -1,3 +1,4 @@
+import json
 import re
 import unittest
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from veritee.cli import caddyfile_site_hosts
+from veritee.aws import validate_project as validate_aws_project
 from veritee.outbound import validate_compose_egress_boundary
 
 
@@ -22,6 +24,11 @@ class IngressPolicyTests(unittest.TestCase):
         for path in compose_files:
             with self.subTest(project=path.parents[1].name):
                 compose = yaml.safe_load(path.read_text())
+                metadata = json.loads((path.parents[1] / 'metadata.json').read_text())
+                if metadata.get('provider') == 'aws':
+                    validate_aws_project(path.parents[1])
+                    self.assertNotIn('guest-attestation', compose['services'])
+                    continue
                 helper = compose["services"]["guest-attestation"]
                 self.assertEqual(helper["image"], "guest-attestation")
                 self.assertEqual(helper["env_file"], ["./.guest-attestation.env"])

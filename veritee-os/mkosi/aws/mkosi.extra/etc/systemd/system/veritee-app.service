@@ -1,0 +1,15 @@
+[Unit]
+Description=Start the packaged application
+Requires=docker.service systemd-time-wait-sync.service
+After=docker.service network-online.target systemd-time-wait-sync.service
+Wants=network-online.target
+ConditionPathExists=/dev/disk/by-partlabel/app
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /usr/lib/veritee/start-app
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

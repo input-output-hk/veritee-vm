@@ -170,9 +170,13 @@ RUN python3 docker-apt/verify.py stage docker-apt/packages docker-packages
 
 # Assemble the mkosi project here: component builds and destinations belong
 # together, and new files do not need another copy command in the runner.
-FROM scratch AS os-project-common
-COPY veritee-os/config-azure*.yaml /
+FROM scratch AS os-boot-project
 COPY veritee-os/mkosi/initrd /initrd
+COPY veritee-os/mkosi/rootfs/mkosi.conf.j2 veritee-os/mkosi/rootfs/mkosi.postinst.j2 veritee-os/mkosi/rootfs/blacklist.conf /rootfs/
+COPY veritee-os/mkosi/rootfs/mkosi.repart /rootfs/mkosi.repart
+
+FROM os-boot-project AS os-project-common
+COPY veritee-os/config-azure*.yaml /
 COPY veritee-os/mkosi/rootfs /rootfs
 COPY --from=verified-docker-apt /workdir/docker-packages /docker-packages
 COPY veritee-os/measured_setup/main.py veritee-os/measured_setup/egress.py /rootfs/mkosi.extra/opt/measured_setup/
@@ -195,6 +199,10 @@ ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
 WORKDIR /workdir
 RUN apt-get install --assume-yes --no-install-recommends \
     python3-pip=25.1.1+dfsg-1 python3-venv=3.13.5-1 pipx=1.7.1-1
+COPY build/python-build.lock /src/python-build.lock
+RUN python3 -m pip download --no-deps --only-binary=:all: --require-hashes \
+    --requirement /src/python-build.lock --dest /opt/veritee-build-wheels
+ENV PIP_NO_INDEX=1 PIP_FIND_LINKS=/opt/veritee-build-wheels PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN pipx install git+https://github.com/systemd/mkosi.git@0f11ffe01a96fd0f6731bd2c98246ee19f2add16
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
     printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' > /etc/apt/sources.list && \
@@ -214,13 +222,14 @@ RUN pipx install /src/render_template
 
 FROM mkosi-builder AS azure-snp-os-builder
 COPY --from=os-project / /src/project
-COPY build/azure-snp-os.sh /usr/local/bin/build-azure-snp-os
+COPY build/snp-os.sh /usr/local/bin/build-snp-os
 WORKDIR /workdir
-ENTRYPOINT ["bash", "/usr/local/bin/build-azure-snp-os"]
+ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]
 
 FROM tools AS aws-snp-tool
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
-RUN apt-get install --assume-yes --no-install-recommends curl make musl-tools perl patch
+RUN apt-get install --assume-yes --no-install-recommends \
+    curl=8.14.1-2+deb13u2 make=4.4.1-2 musl-tools=1.2.5-3 perl=5.40.1-6 patch=2.8-2
 ARG RUSTUP_VERSION="1.28.1"
 ARG RUST_TOOLCHAIN="1.89.0"
 ARG RUSTUP_SHA256="a3339fb004c3d0bb9862ba0bce001861fe5cbde9c10d16591eb3f39ee6cd3e7f"
@@ -242,18 +251,25 @@ RUN cargo build --release --locked --no-default-features --target x86_64-unknown
     rm -rf target /root/.cargo/registry
 
 FROM mkosi-builder AS aws-snp-os-builder
+COPY --from=os-boot-project / /src/project
 COPY veritee-os/config-aws.yaml /src/project/config-aws.yaml
+COPY veritee-os/config-aws.debug.yaml /src/project/config-aws.debug.yaml
 COPY veritee-os/mkosi/aws /src/project/rootfs
+COPY veritee-os/mkosi/aws/mkosi.pkgmngr /src/project/initrd/mkosi.pkgmngr
+COPY --from=verified-docker-apt /workdir/docker-packages /src/project/docker-packages
+COPY --chmod=0755 veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist /src/project/rootfs/mkosi.extra/usr/lib/veritee/mount-persist
 COPY --chmod=0755 --from=aws-snp-tool /out/snpguest /src/project/rootfs/mkosi.extra/usr/local/bin/snpguest
 COPY --from=aws-snp-tool /out/snpguest.LICENSE /src/project/rootfs/mkosi.extra/usr/share/doc/snpguest/LICENSE
-COPY build/aws-snp-os.sh /usr/local/bin/build-aws-snp-os
+COPY build/snp-os.sh /usr/local/bin/build-snp-os
 WORKDIR /workdir
-ENTRYPOINT ["bash", "/usr/local/bin/build-aws-snp-os"]
+ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]
 
-FROM tools AS app-disk-builder
+FROM mkosi-builder AS app-disk-builder
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
+ARG BUILD_PROVIDER=azure
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # dockerd links libnftables even when its bridge/firewall integration is disabled.
-RUN apt-get install --assume-yes --no-install-recommends libnftables1
+RUN apt-get install --assume-yes --no-install-recommends libnftables1=1.1.3-1
 COPY --from=verified-docker-apt /workdir/docker-packages /tmp/docker-packages
 # Use the same verified Docker version in every isolated image exporter.
 RUN for package in /tmp/docker-packages/*.deb; do dpkg-deb -x "$package" /; done && \
@@ -261,7 +277,18 @@ RUN for package in /tmp/docker-packages/*.deb; do dpkg-deb -x "$package" /; done
 COPY veritee-os/app-disk /src/app-disk
 COPY veritee-os/mkosi/extend-os.repart /src/extend-os.repart
 COPY veritee-os/mkosi/combined.repart /src/combined.repart
-COPY build/app-images.conf /src/app-images.conf
+COPY build/app-images.conf.j2 /src/app-images.conf.j2
+# Render the image list and partition definitions with the same renderer as the OS.
+# The application-disk runner consumes the resulting files without provider branches.
+RUN case "$BUILD_PROVIDER" in azure|aws) ;; *) exit 2 ;; esac && \
+    printf 'provider: %s\n' "$BUILD_PROVIDER" > /tmp/app-profile.yaml && \
+    while IFS= read -r -d '' template; do \
+        /root/.local/bin/render_template /tmp/app-profile.yaml "$template"; \
+        chmod --reference="$template" "${template%.j2}"; \
+        rm "$template"; \
+        if [[ ! -s "${template%.j2}" ]]; then rm "${template%.j2}"; fi; \
+    done < <(find /src -type f -name '*.j2' -print0) && \
+    rm /tmp/app-profile.yaml
 COPY build/app-disk.sh /usr/local/bin/build-app-disk
 WORKDIR /workdir
 ENTRYPOINT ["bash", "/usr/local/bin/build-app-disk"]

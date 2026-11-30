@@ -80,6 +80,28 @@ resource "azurerm_network_security_group" "my_terraform_nsg" {
   location            = azurerm_resource_group.rg.location
   resource_group_name = azurerm_resource_group.rg.name
 
+  dynamic "security_rule" {
+    for_each = var.enable_debug_ssh ? [var.ssh_source_cidr] : []
+    content {
+      name                       = "Debug_SSH"
+      priority                   = 1002
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = "22"
+      source_address_prefix      = security_rule.value
+      destination_address_prefix = "*"
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !var.enable_debug_ssh || (var.ssh_source_cidr != "" && length(var.ssh_public_keys) > 0)
+      error_message = "Debug SSH requires explicit public keys and a single source IPv4 /32."
+    }
+  }
+
   security_rule {
     name                       = "HTTP"
     priority                   = 1001
@@ -262,9 +284,12 @@ resource "azurerm_linux_virtual_machine" "temen_os_vm" {
 
   admin_username = "azureuser"
 
-  admin_ssh_key {
-    username   = "azureuser"
-    public_key = tls_private_key.example_ssh.public_key_openssh
+  dynamic "admin_ssh_key" {
+    for_each = length(var.ssh_public_keys) > 0 ? var.ssh_public_keys : [tls_private_key.example_ssh.public_key_openssh]
+    content {
+      username   = "azureuser"
+      public_key = admin_ssh_key.value
+    }
   }
 
   tags = var.tls_keyvault_name == "" ? {} : {

@@ -65,7 +65,7 @@ Veritee is split across several repositories:
 | `projects/` | DApp projects, including the preprod proof server. |
 | `docs/` | Design notes and runbooks. |
 | `build/Dockerfile` | Build environments, guest binary builds and their destinations in the mkosi project. |
-| `build/app-images.conf` | Container references, loaded tags and archive names for app packaging. |
+| `build/app-images.conf.j2` | Container references, loaded tags and archive names rendered for each provider. |
 
 Select an example or a folder outside this checkout with `--app-dir <path>`.
 Use the same path when validating, packaging and registering. See
@@ -96,9 +96,9 @@ refresh the installation.
 `qemu-img` is required to produce Azure-compatible fixed VHD files. The CLI
 patches the VHD footer timestamp, checksum and disk UUID deterministically.
 
-An experimental AWS bare-attestation image can be built with
-`veritee build-base-os-image --provider aws`. It writes separate artifacts to
-`local-aws-snp/`; see the [AWS profile and test flow](docs/aws-attestation.md).
+The experimental AWS workflow builds a base image, packages a DApp and deploys
+an SNP-enabled EC2 instance. See the [AWS profile and test flow](docs/aws-attestation.md)
+for debug SSH, internal TLS and direct `/dev/sev-guest` report verification.
 
 You also need these tools on your `PATH`:
 

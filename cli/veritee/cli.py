@@ -5107,10 +5107,10 @@ def build_base_os_image(
         AttestationMode.RAW_SEV_SNP if provider == CloudProvider.AWS else AttestationMode.MAA
     )
     if provider == CloudProvider.AWS:
-        if azure_snp or debug or allow_unbound_attestation or attestation_mode != AttestationMode.RAW_SEV_SNP:
-            raise typer.BadParameter("The AWS prototype supports bound direct SEV-SNP only; Azure/debug/MAA options do not apply")
+        if azure_snp or allow_unbound_attestation or attestation_mode != AttestationMode.RAW_SEV_SNP:
+            raise typer.BadParameter("The AWS prototype supports bound direct SEV-SNP only; Azure/MAA/unbound options do not apply")
         from veritee import aws
-        return aws.build_image(Path.cwd(), verbose=verbose, run=run_native_build)
+        return aws.build_image(Path.cwd(), verbose=verbose, run=run_native_build, debug=debug)
 
     validate_unbound_attestation_build(
         debug=debug,
@@ -5372,6 +5372,8 @@ def build_app_disk(
 @build_from_checkout
 def package_dapp_deployable_vm_image(
     app_dir: Annotated[Optional[Path], typer.Option(help="DApp source directory containing metadata.json; defaults to examples/dapp in the checkout")] = None,
+    provider: Annotated[CloudProvider, typer.Option(help="Cloud image profile")] = CloudProvider.AZURE,
+    base_os_dir: Annotated[Optional[Path], typer.Option(help="Locally built AWS base-image directory")] = None,
     push: Annotated[bool, typer.Option("--push/--no-push", help="Publish the deployable VM image to Azure Container Registry after packaging")] = False,
     debug: Annotated[bool, typer.Option()] = False,
     persist_size: Annotated[
@@ -5393,9 +5395,28 @@ def package_dapp_deployable_vm_image(
     registration_preflight: Annotated[bool, typer.Option("--registration-preflight/--no-registration-preflight", help="Validate against Warden's rebuild recipe before packaging. Disable only for operator images not submitted for registration.")] = True,
 ):
     """Package a deployable VM image by extending a base Veritee OS image with a DApp."""
+    if provider == CloudProvider.AWS:
+        from veritee import aws
+        if push or tls_keyvault_name or os_release_key or allow_warden_egress_profile or guest_attestation_image:
+            raise typer.BadParameter("AWS prototype packaging does not use ACR, Azure Vault, Warden or a TPM helper")
+        if tls_mode not in (None, 'internal'):
+            raise typer.BadParameter("The AWS prototype currently supports internal TLS")
+        app_metadata = load_json_file(Path(app_dir) / APP_METADATA_FILE)
+        registry, token = application_image_pull_auth(app_metadata['app_container_image'])
+        size = resolve_persist_size(persist_size, app_metadata)
+        try:
+            return aws.package_image(Path.cwd(), app_dir=app_dir,
+                base_os_dir=base_os_dir or (aws.DEBUG_OUTPUT_DIR if debug else aws.OUTPUT_DIR),
+                debug=debug, persist_size=size, verbose=verbose, run=run_native_build,
+                extract_root=extract_application_root_hash, registry=registry, token=token)
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+    if base_os_dir is not None:
+        raise typer.BadParameter("--base-os-dir is currently an AWS prototype option")
     if debug:
         raise DeployerException(
-            "Debug deployable VM images are not supported yet. Package a release image instead."
+            "For Azure, select a debug OS release in metadata.base_os_image and package without "
+            "--debug. Configure its SSH access with create-vm --debug --ssh-key."
         )
 
     app_dir_path = Path(app_dir)
@@ -6059,8 +6080,60 @@ def resize_azure_disk(_deployment_root: Path, disk_dir: Path) -> int:
 
 
 @app.command(rich_help_panel=COMMAND_PANEL_DEPLOYMENT)
+def create_aws_vm(
+    account_id: Annotated[str, typer.Option(help="Expected AWS account ID; checked before creating resources")],
+    subnet_id: Annotated[str, typer.Option(help="Subnet in a supported SNP availability zone")],
+    profile: Annotated[Optional[str], typer.Option(help="AWS CLI/SDK profile")] = None,
+    region: Annotated[str, typer.Option()] = "eu-west-1",
+    instance_type: Annotated[str, typer.Option()] = "m6a.large",
+    debug: Annotated[bool, typer.Option(help="Deploy a debug image with explicit public-key SSH access")] = False,
+    ssh_key: Annotated[Optional[List[str]], typer.Option("--ssh-key", help="Public SSH key or file containing public keys; repeat for multiple inputs")] = None,
+    ssh_source_cidr: Annotated[Optional[str], typer.Option(help="IPv4 /32 allowed to connect to debug SSH")] = None,
+    image_dir: Annotated[Optional[Path], typer.Option(help="AWS build output directory")] = None,
+    deployment_id: Annotated[Optional[str], typer.Option(help="Unique deployment name; an existing inventory is never overwritten")] = None,
+    resume: Annotated[bool, typer.Option(help="Reuse a completed upload and saved resources; requires --deployment-id")] = False,
+):
+    """Deploy the experimental local AWS image with direct SEV-SNP enabled."""
+    from veritee import aws, aws_deploy, ssh_keys
+    if not debug and ssh_key:
+        raise typer.BadParameter("--ssh-key requires --debug")
+    try:
+        keys = ssh_keys.collect_public_keys(ssh_key or []) if debug else []
+        output = image_dir or Path('local-aws-app-debug' if debug else 'local-aws-app')
+        result = aws_deploy.create(repo_root_from_cwd(), image_dir=output,
+            profile=profile, region=region, expected_account=account_id,
+            subnet_id=subnet_id, instance_type=instance_type, keys=keys,
+            ssh_cidr=ssh_source_cidr, debug=debug, deployment_id=deployment_id, resume=resume)
+    except (ValueError, OSError) as error:
+        raise typer.BadParameter(str(error)) from error
+    print(json.dumps(result, indent=2))
+
+
+@app.command(rich_help_panel=COMMAND_PANEL_DEPLOYMENT)
+def destroy_aws_vm(
+    deployment_id: Annotated[str, typer.Option()],
+    account_id: Annotated[str, typer.Option(help="Expected account from the deployment inventory")],
+    profile: Annotated[Optional[str], typer.Option()] = None,
+    yes: Annotated[bool, typer.Option("--yes")] = False,
+):
+    """Delete only the instance and image resources owned by an AWS test deployment."""
+    from veritee import aws_deploy
+    if not yes:
+        raise typer.BadParameter("Review the deployment inventory, then pass --yes")
+    try:
+        result = aws_deploy.destroy(repo_root_from_cwd(), deployment_id=deployment_id,
+                                     profile=profile, expected_account=account_id)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    print(json.dumps(result, indent=2))
+
+
+@app.command(rich_help_panel=COMMAND_PANEL_DEPLOYMENT)
 def create_vm(
     azure_snp: Annotated[bool, typer.Option("--azuresnp", help="Deploy to Azure SEV-SNP")] = False,
+    debug: Annotated[bool, typer.Option(help="Configure SSH for a base OS built with --debug")] = False,
+    ssh_key: Annotated[Optional[List[str]], typer.Option("--ssh-key", help="Public SSH key or public-key file; repeat for multiple inputs")] = None,
+    ssh_source_cidr: Annotated[Optional[str], typer.Option(help="IPv4 /32 allowed to connect to debug SSH")] = None,
     resource_group: Annotated[Optional[str], typer.Option("--resource-group", help="New Azure resource group for this immutable deployment")] = None,
     location: Annotated[Optional[str], typer.Option("--location", help="Azure region for this deployment")] = None,
     vm_size: Annotated[
@@ -6107,6 +6180,14 @@ def create_vm(
     """Create a new immutable Azure SEV-SNP deployment."""
     if not azure_snp:
         raise typer.BadParameter("pass --azuresnp to select the deployment target")
+    from veritee import ssh_keys
+    if not debug and (ssh_key or ssh_source_cidr):
+        raise typer.BadParameter("SSH access options require --debug and a debug base OS")
+    try:
+        debug_keys = ssh_keys.collect_public_keys(ssh_key or []) if debug else []
+        debug_source = ssh_keys.validate_source(ssh_source_cidr) if debug else ''
+    except (ValueError, OSError) as error:
+        raise typer.BadParameter(str(error)) from error
 
     repo_root = repo_root_from_cwd()
     metadata_dir = repo_root / DAPP_OUTPUT_DIR
@@ -6248,6 +6329,9 @@ def create_vm(
         "gallery_name": gallery_name,
         "deployment_tags": json.dumps(deployment_tags, separators=(",", ":")),
     }
+    if debug:
+        tf_vars.update(enable_debug_ssh="true", ssh_public_keys=json.dumps(debug_keys),
+                       ssh_source_cidr=debug_source)
     # resize_azure_disk has just verified or generated this exact VHD checksum.
     # Require it before Terraform initialization; even an unselected filesha256
     # fallback can read the full image while Terraform evaluates the expression.
