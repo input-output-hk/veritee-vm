@@ -17,6 +17,8 @@ def _inputs(repository):
         'build/python-build.lock',
         'update_systemd.sh', 'veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
         'veritee-os/bootstrap/ca-certificates_20250419_all.deb',
+        'veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab',
+        'veritee-os/mkosi/rootfs/mkosi.extra/etc/systemd/system/var-lib-containerd.mount',
         'veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist',
         'veritee-os/mkosi/rootfs/mkosi.conf.j2',
         'veritee-os/mkosi/rootfs/mkosi.postinst.j2',

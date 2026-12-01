@@ -86,6 +86,11 @@ class AwsBuildTests(unittest.TestCase):
         helper = repo / 'veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist'
         helper.parent.mkdir(parents=True, exist_ok=True)
         helper.write_bytes(b'fixture\n')
+        for shared in ('veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab',
+                       'veritee-os/mkosi/rootfs/mkosi.extra/etc/systemd/system/var-lib-containerd.mount'):
+            path = repo / shared
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / shared).read_bytes())
         partitions = repo / 'veritee-os/mkosi/rootfs/mkosi.repart'
         partitions.mkdir(parents=True)
         for name in ('00-esp.conf', '10-root.conf', '11-root-verity.conf'):
@@ -116,6 +121,9 @@ class AwsBuildTests(unittest.TestCase):
             self.assertEqual(record['inputs']['build/snp-os.sh'], os_release.digest(b'fixture\n'))
             shared_root = 'veritee-os/mkosi/rootfs/mkosi.repart/10-root.conf'
             self.assertEqual(record['inputs'][shared_root], os_release.digest((ROOT / shared_root).read_bytes()))
+            for shared in ('veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab',
+                           'veritee-os/mkosi/rootfs/mkosi.extra/etc/systemd/system/var-lib-containerd.mount'):
+                self.assertEqual(record['inputs'][shared], os_release.digest((ROOT / shared).read_bytes()))
             for phase in ('common', 'rootfs', 'initrd'):
                 path = f'veritee-os/mkosi/aws/{phase}/mkosi.extra/etc/build-input'
                 self.assertEqual(record['inputs'][path], os_release.digest(phase.encode() + b'\n'))
@@ -125,13 +133,15 @@ class AwsBuildTests(unittest.TestCase):
             self.assertFalse((repo / 'local-base-os').exists())
 
     def test_aws_build_rejects_input_drift_even_when_git_was_already_dirty(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo = self._repository(directory)
-            def change_source(*args, **kwargs):
-                (repo / 'veritee-os/config-aws.yaml').write_text('changed during build')
-            with mock.patch.object(os_release, 'source_identity', return_value=SOURCE):
-                with self.assertRaisesRegex(ValueError, 'Source changed'):
-                    aws.build_image(repo, verbose=False, run=change_source)
+        for relative in ('veritee-os/config-aws.yaml',
+                         'veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab'):
+            with self.subTest(input=relative), tempfile.TemporaryDirectory() as directory:
+                repo = self._repository(directory)
+                def change_source(*args, **kwargs):
+                    (repo / relative).write_text('changed during build')
+                with mock.patch.object(os_release, 'source_identity', return_value=SOURCE):
+                    with self.assertRaisesRegex(ValueError, 'Source changed'):
+                        aws.build_image(repo, verbose=False, run=change_source)
 
     def test_existing_azure_measurements_in_aws_output_fail_before_build(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -46,7 +46,9 @@ partition definitions: an ESP, a SquashFS OS root and its dm-verity hash tree,
 extended with the app/app-verity and persistence partitions during packaging.
 The UKI command line binds the OS verity root. The initrd reads the verified OS
 filesystem into RAM, mounts it read-only and applies `systemd.volatile=overlay`
-for temporary writes. Docker state and the internal TLS CA live under `/mnt/persist`.
+for temporary writes. Docker and containerd state stay in tmpfs, including
+Caddy's named volumes. The internal CA is regenerated on each VM boot;
+application state survives only when explicitly mounted under `/mnt/persist`.
 The AWS example does not include the Azure TPM helper or enforce Azure's egress
 policy. Packaging rejects those unsupported settings.
 
@@ -115,8 +117,16 @@ with proof server 9.0.0: CA- and
 hostname-verified HTTPS `/version`, `/check` and `/prove`, plus an independently
 verified nonce/payload-bound SNP report. Wrong nonces and tampered reports were
 rejected. The example hostname is `proof.aws.example.test`; use the VM IP with
-`curl --resolve` and trust only the public internal CA certificate retrieved
-from `/mnt/persist/caddy-data/caddy/pki/authorities/local/root.crt`.
+`curl --resolve` and trust the current boot's public internal CA certificate.
+With debug SSH, retrieve it from the running container:
+
+```sh
+sudo docker compose --project-directory /root/run.d exec -T caddy \
+  cat /data/caddy/pki/authorities/local/root.crt
+```
+
+Retrieve the new public CA after each VM reboot. This debug bootstrap is not
+an attested TLS binding; that remains part of the AWS attestation work.
 
 Two clean base-OS builds on the same machine produced byte-identical disks,
 initrds and package inventories. Two fresh proof-server packaging builds also

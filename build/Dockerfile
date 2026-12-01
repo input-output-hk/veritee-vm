@@ -255,6 +255,8 @@ COPY veritee-os/config-aws.yaml veritee-os/config-aws.debug.yaml /
 # Shared package inputs apply to both phases; phase overrides are applied last.
 COPY veritee-os/mkosi/aws/common /rootfs
 COPY veritee-os/mkosi/aws/common /initrd
+COPY veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab /rootfs/mkosi.extra/etc/fstab
+COPY veritee-os/mkosi/rootfs/mkosi.extra/etc/systemd/system/var-lib-containerd.mount /rootfs/mkosi.extra/etc/systemd/system/var-lib-containerd.mount
 COPY --chmod=0755 veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist /rootfs/mkosi.extra/usr/lib/veritee/mount-persist
 COPY veritee-os/mkosi/aws/rootfs /rootfs
 COPY veritee-os/mkosi/aws/initrd /initrd

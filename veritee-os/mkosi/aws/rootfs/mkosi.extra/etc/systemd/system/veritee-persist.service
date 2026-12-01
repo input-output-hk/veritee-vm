@@ -8,9 +8,6 @@ ConditionPathExists=/dev/disk/by-partlabel/persist
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh /usr/lib/veritee/mount-persist
-ExecStart=/usr/bin/mkdir -p /mnt/persist/docker /mnt/persist/containerd /var/lib/docker /var/lib/containerd
-ExecStart=/usr/bin/mount --bind /mnt/persist/docker /var/lib/docker
-ExecStart=/usr/bin/mount --bind /mnt/persist/containerd /var/lib/containerd
 
 [Install]
 WantedBy=multi-user.target
