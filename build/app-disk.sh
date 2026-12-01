@@ -40,7 +40,8 @@ export_image() {
     docker save --output "$destination" "$alias"
 }
 declare -A archives
-while read -r reference alias archive extra; do
+# Rendered text may end without a newline; still package its final image.
+while read -r reference alias archive extra || [[ -n "$reference" ]]; do
     [[ -z "$reference" || "$reference" == \#* ]] && continue
     if [[ -z "$alias" || ! "$archive" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.tar$ || -n "$extra" || -v "archives[$archive]" ]]; then
         echo "Invalid or duplicate entry in app-images.conf" >&2

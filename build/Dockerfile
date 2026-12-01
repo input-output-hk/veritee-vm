@@ -265,6 +265,11 @@ COPY --chmod=0755 --from=aws-snp-tool /out/snpguest /src/project/rootfs/mkosi.ex
 COPY --from=aws-snp-tool /out/snpguest.LICENSE /src/project/rootfs/mkosi.extra/usr/share/doc/snpguest/LICENSE
 # Project files may also override a generated file at the same relative path.
 COPY --from=aws-os-project / /src/project
+# Git records the executable bit, while checkout umasks can change other modes.
+# Freeze the public project inputs before mkosi copies them into the guest.
+RUN find /src/project/rootfs /src/project/initrd -type d -exec chmod 0755 {} + && \
+    find /src/project/rootfs /src/project/initrd -type f -perm /111 -exec chmod 0755 {} + && \
+    find /src/project/rootfs /src/project/initrd -type f ! -perm /111 -exec chmod 0644 {} +
 COPY build/snp-os.sh /usr/local/bin/build-snp-os
 WORKDIR /workdir
 ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]
