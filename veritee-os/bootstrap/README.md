@@ -1,7 +1,7 @@
 # Debian CA bootstrap
 
 `ca-certificates_20250419_all.deb` is copied unchanged from the pinned Debian
-snapshot used by the Earthfile:
+snapshot used by `build/Dockerfile`:
 
 ```text
 https://snapshot.debian.org/archive/debian/20251208T000000Z/pool/main/c/ca-certificates/ca-certificates_20250419_all.deb

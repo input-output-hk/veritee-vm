@@ -10,10 +10,11 @@ Repositories=contrib,non-free,non-free-firmware
 {% endif %}
 Architecture=x86-64
 
-[Build]
-ExtraSearchPaths=../../systemd/build
-
 [Content]
+PackageDirectories=../docker-packages
+{% if debug %}
+ExtraTrees=mkosi.debug
+{% endif %}
 Bootable=yes
 Bootloader=uki
 
