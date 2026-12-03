@@ -4,5 +4,10 @@
 
 proof.aws.example.test {
     tls internal
-    reverse_proxy app:6300
+    handle_path /tee_attestation* {
+        reverse_proxy host.docker.internal:8000
+    }
+    handle {
+        reverse_proxy app:6300
+    }
 }

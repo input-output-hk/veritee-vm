@@ -52,11 +52,13 @@ def check_inputs(repo, action, app_dir=None, os_dir=None):
                      'veritee-os/mkosi/rootfs/mkosi.repart/11-root-verity.conf']
     if action == 'azure-snp-base':
         required += ['veritee-os/config-azure.yaml',
-                     'veritee-os/config-azure.debug.yaml', 'server/azure_attestation_server/Cargo.lock',
+                     'veritee-os/config-azure.debug.yaml', 'server/attestation_server/Cargo.lock',
                      'server/egress_proxy/Cargo.lock', 'cli/veritee/proxy_policy.py']
         required += ['veritee-os/docker-apt/verify.py']
     elif action == 'aws-snp-base':
         required += ['veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
+                     'server/attestation_server/Cargo.lock', 'server/akx/Cargo.toml',
+                     'services/attestation_server.service',
                      'veritee-os/mkosi/aws/rootfs/mkosi.extra/usr/local/bin/veritee-snp-report']
     elif action in ('app', 'extend'):
         required += ['build/app-disk.sh', 'build/app-images.conf.j2', 'veritee-os/app-disk/run.d/main', 'veritee-os/app-disk/setup.d/main',

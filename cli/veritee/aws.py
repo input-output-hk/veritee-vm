@@ -15,6 +15,7 @@ def _inputs(repository):
     files = [repository / path for path in (
         'build/Dockerfile', 'build/snp-os.sh', 'build/aws-snpguest-lock.patch',
         'build/python-build.lock',
+        'services/attestation_server.service',
         'update_systemd.sh', 'veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
         'veritee-os/bootstrap/ca-certificates_20250419_all.deb',
         'veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab',
@@ -29,6 +30,9 @@ def _inputs(repository):
                       'veritee-os/render_template', 'veritee-os/docker-apt'):
         files.extend(p for p in (repository / directory).rglob('*')
                      if p.is_file() and '__pycache__' not in p.parts and not p.name.endswith('.pyc'))
+    for directory in ('server/attestation_server', 'server/akx'):
+        files.extend(p for p in (repository / directory).rglob('*')
+                     if p.is_file() and 'target' not in p.parts)
     return {str(p.relative_to(repository)): os_release.digest(p.read_bytes()) for p in sorted(files)}
 
 

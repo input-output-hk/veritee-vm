@@ -186,7 +186,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: server/azure_attestation_server
+        working-directory: server/attestation_server
     steps:
       - uses: actions/checkout@v4
 
@@ -202,7 +202,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: server/azure_attestation_server
+          workspaces: server/attestation_server
 
       - name: Build default attestation server
         run: cargo build --locked
@@ -218,6 +218,9 @@ jobs:
 
       - name: Test debug request policy (raw SEV-SNP)
         run: cargo test --locked --no-default-features --features "raw-report,dev-unbound-attestation" 'attestation_input_tests::'
+
+      - name: Test AWS SNP collection and shared proxy
+        run: cargo test --locked --no-default-features --features aws-snp
 
   cli-tests:
     name: Veritee CLI helper tests

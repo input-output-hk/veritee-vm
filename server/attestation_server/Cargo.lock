@@ -152,6 +152,7 @@ dependencies = [
  "env_logger",
  "fn-error-context",
  "jsonwebtoken",
+ "libc",
  "log",
  "memoffset",
  "reqwest",

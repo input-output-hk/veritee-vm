@@ -6,17 +6,18 @@
 //!
 //! ## `report_data` binding (reuses `generate_attestation` from PR #11)
 //!
-//! We do **not** open `/dev/sev-guest` ourselves. Epoch-key attestation goes
-//! through [`crate::generate_attestation`] — the same path as `GET /` — so both
-//! build modes from PR #11 work:
+//! Epoch-key attestation uses [`crate::generate_attestation`], the same
+//! platform backend as `GET /`:
 //!
 //! - **`maa` (default):** `report_data` (base64) is the MAA `client_payload.payload`;
 //!   the token commits to it.
 //! - **`raw-report`:** `nonce` + `payload` are hashed by `report_data_binding` and
 //!   fed to Azure HCL `get_report_with_report_data`.
+//! - **`aws-snp`:** the AWS request binding goes directly into a VMPL0 SNP
+//!   report from `/dev/sev-guest`, without a TPM quote or Azure runtime data.
 //!
-//! Warden already verifies the resulting `ResponseStruct` /
-//! `AttestationEvidence` shapes; it binds the epoch key by recomputing
+//! Warden verifies the Azure evidence shapes; AWS verification is separate
+//! integration work. The epoch key is bound by recomputing
 //! `report_data = H("temenos-akx-v1" ‖ epoch ‖ pk_e)` from the returned `pk_e`.
 
 use std::sync::Arc;
@@ -29,11 +30,12 @@ use serde::Serialize;
 use crate::generate_attestation;
 
 /// Real attester for the epoch key. Reuses [`crate::generate_attestation`]
-/// (MAA *or* raw SEV-SNP, depending on cargo features) rather than
+/// (Azure MAA/HCL or direct AWS SNP, selected by cargo features) rather than
 /// re-implementing evidence collection.
 pub struct PlatformAttester;
 
 /// Backward-compatible alias used by older call sites / docs.
+#[cfg(feature = "azure")]
 pub type MaaAttester = PlatformAttester;
 
 impl Attester for PlatformAttester {

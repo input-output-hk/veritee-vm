@@ -71,6 +71,7 @@ class AwsBuildTests(unittest.TestCase):
         repo = Path(directory)
         for filename in ('build/Dockerfile', 'build/snp-os.sh', 'build/aws-snpguest-lock.patch',
                          'build/python-build.lock',
+                         'services/attestation_server.service',
                          'update_systemd.sh', 'veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
                          'veritee-os/bootstrap/ca-certificates_20250419_all.deb',
                          'veritee-os/mkosi/rootfs/mkosi.conf.j2',
@@ -83,6 +84,13 @@ class AwsBuildTests(unittest.TestCase):
             path = repo / f'veritee-os/mkosi/aws/{phase}/mkosi.extra/etc/build-input'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(phase.encode() + b'\n')
+        for filename in ('server/attestation_server/Cargo.toml',
+                         'server/attestation_server/Cargo.lock',
+                         'server/attestation_server/src/aws.rs',
+                         'server/akx/Cargo.toml', 'server/akx/src/lib.rs'):
+            path = repo / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture\n')
         helper = repo / 'veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist'
         helper.parent.mkdir(parents=True, exist_ok=True)
         helper.write_bytes(b'fixture\n')
@@ -134,6 +142,7 @@ class AwsBuildTests(unittest.TestCase):
 
     def test_aws_build_rejects_input_drift_even_when_git_was_already_dirty(self):
         for relative in ('veritee-os/config-aws.yaml',
+                         'server/attestation_server/src/aws.rs',
                          'veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab'):
             with self.subTest(input=relative), tempfile.TemporaryDirectory() as directory:
                 repo = self._repository(directory)

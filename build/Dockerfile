@@ -64,7 +64,7 @@ COPY update_systemd.sh .
 RUN bash update_systemd.sh
 
 # This is ubuntu:jammy-20251013
-FROM ubuntu@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS attestation-server
+FROM ubuntu@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS attestation-server-toolchain
 
 # Freeze epoch for reproducibility
 ENV SOURCE_DATE_EPOCH=946684800
@@ -96,8 +96,10 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
 
 ARG RUSTUP_VERSION="1.28.1"
 ARG RUST_TOOLCHAIN="1.89.0"
+ARG RUSTUP_SHA256="a3339fb004c3d0bb9862ba0bce001861fe5cbde9c10d16591eb3f39ee6cd3e7f"
 
 RUN curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" && \
+    echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - && \
     chmod +x /tmp/rustup-init && \
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
 
@@ -106,9 +108,10 @@ ARG ATTESTATION_MODE="maa"
 ARG ALLOW_UNBOUND_ATTESTATION="false"
 
 WORKDIR /build
-COPY server/azure_attestation_server attestation_server
+COPY server/attestation_server attestation_server
 COPY server/akx akx
 
+FROM attestation-server-toolchain AS attestation-server
 RUN cd attestation_server && \
     case "$ATTESTATION_MODE" in \
         maa) cargo_feature="maa" ;; \
@@ -121,6 +124,10 @@ RUN cd attestation_server && \
         *) echo "Unsupported ALLOW_UNBOUND_ATTESTATION: $ALLOW_UNBOUND_ATTESTATION (expected true or false)" >&2; exit 2 ;; \
     esac && \
     cargo build --release --locked --no-default-features --features "$cargo_feature"
+
+FROM attestation-server-toolchain AS aws-attestation-server
+RUN cd attestation_server && \
+    cargo build --release --locked --no-default-features --features aws-snp
 
 # Keep the gateway build independent from TPM/attestation dependencies.
 # This is ubuntu:jammy-20251013.
@@ -252,6 +259,8 @@ RUN cargo build --release --locked --no-default-features --target x86_64-unknown
 
 FROM os-boot-project AS aws-os-project
 COPY veritee-os/config-aws.yaml veritee-os/config-aws.debug.yaml /
+COPY --chmod=0755 --from=aws-attestation-server /build/attestation_server/target/release/attestation_server /rootfs/mkosi.extra/usr/local/bin/attestation_server
+COPY services/attestation_server.service /rootfs/mkosi.extra/etc/systemd/system/attestation_server.service
 # Shared package inputs apply to both phases; phase overrides are applied last.
 COPY veritee-os/mkosi/aws/common /rootfs
 COPY veritee-os/mkosi/aws/common /initrd

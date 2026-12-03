@@ -55,7 +55,7 @@ Veritee is split across several repositories:
 |---|---|
 | `cli/` | The `veritee` Python CLI, Azure deployment templates and CLI tests. |
 | `veritee-os/` | mkosi project for the base OS image, plus the measured-setup service that runs in the guest. |
-| `server/azure_attestation_server/` | Attestation server running inside the VM. |
+| `server/attestation_server/` | Attestation server running inside the VM. |
 | `server/egress_proxy/` | Measured-policy outbound CONNECT proxy for the guest. |
 | `server/akx/` | Attested key-exchange crypto core for the attested channel. |
 | `server/guest_attestation/` | Guest helper image that collects boot and TLS evidence for the DApp. |

@@ -2,8 +2,8 @@
 
 The experimental AWS profile builds an Ubuntu 24.04 EC2 disk with an AWS kernel,
 ENA/NVMe support, cloud-init SSH provisioning and a pinned `snpguest` binary.
-The collector talks directly to `/dev/sev-guest` at VMPL0. The Hyper-V/HCL feature
-is disabled in the tool build.
+The tool and HTTP server collect reports directly from `/dev/sev-guest` at VMPL0.
+The server's `aws-snp` backend does not include Azure HCL or TPM dependencies.
 
 For a debug test with the proof-server example, install the CLI's AWS extra and
 authenticate an AWS profile, then run from the repository root:
@@ -84,6 +84,73 @@ For a first shared-tenancy test, AWS documents `m6a.large` in Ireland
 (`eu-west-1`). Shared instances return a VLEK, rather than a VCEK. See
 [AWS requirements](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sev-snp.html)
 and [report verification](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/snp-attestation.html).
+
+## HTTP evidence
+
+New AWS builds install the shared attestation server with the `aws-snp` Cargo
+feature. The proof-server example exposes it through Caddy:
+
+```text
+GET https://proof.aws.example.test/tee_attestation?nonce=<client-nonce>&payload=<optional-string>
+```
+
+Generate a fresh unpredictable nonce on the client, for example 32 random bytes
+encoded as hex. The nonce is required in both release and debug builds. Its
+UTF-8 length is limited to 256 bytes; payload is limited to 16,384 bytes. Percent-
+encode query values. Surrounding whitespace is trimmed from the nonce, and an
+empty payload is treated as absent.
+
+The response has a separate AWS evidence mode:
+
+```json
+{
+  "version": "1",
+  "attestation": {
+    "mode": "aws_sev_snp",
+    "evidence": {
+      "report": "<base64 binary SNP report>",
+      "certificates": [{ "kind": "vlek", "der": "<base64 DER certificate>" }],
+      "request": { "nonce": "<client-nonce>", "payload": "<optional-string>" }
+    }
+  }
+}
+```
+
+`report_data` is SHA-512 of `veritee-aws-snp-http-v1\0` followed by compact UTF-8
+JSON with `nonce` first and `payload` second when present. For example, compute
+the expected 64 bytes from the **original client values**:
+
+```python
+expected = hashlib.sha512(
+    b"veritee-aws-snp-http-v1\0"
+    + json.dumps({"nonce": nonce, "payload": payload},
+                 ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+).digest()
+```
+
+Omit the payload field when absent. Check these bytes against the signed report,
+then verify its signature, endorsement certificate/TCB, VMPL, debug policy and
+expected launch measurement against independently configured trust. Certificates
+returned by the host are evidence, not trust anchors. Shared tenancy normally
+supplies a VLEK; the collector also accepts a supplied VCEK for a VCEK-signed
+report, but does not fetch a missing certificate from KDS.
+
+Host certificate tables are limited to a fixed 64-KiB buffer, with bounds,
+terminator, duplicate-GUID and overlap checks before copying entries.
+HTTP challenges use fresh reports. Collection is serialized, with no waiting
+queue: concurrent requests receive 503 and can retry. A hardware failure or
+ten-second timeout also returns 503; cancellation/timeout retains the hardware
+gate until the blocking ioctl finishes. Requesting TPM boot-log evidence returns
+400 because this backend does not provide it.
+
+The shared epoch-key/session routes use the same AWS collector. Their presence
+does not establish an authenticated software measurement: the SNP launch report
+alone does not bind the running OS/app disk, PCRs or Caddy certificate. AWS boot
+measurement/TPM binding, Warden and SDK verification, proxy policy installation
+and attested TLS verification remain required integration work. The example's
+internal-CA bootstrap still needs the diagnostic trust procedure below.
+
+## Direct diagnostic collection
 
 Create the challenge on the **client**. For example, bind a fresh 32-byte nonce
 and a payload digest into the report's 64-byte `report_data`:

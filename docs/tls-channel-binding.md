@@ -571,6 +571,6 @@ option each client can actually use.
   Menezes): <https://link.springer.com/chapter/10.1007/3-540-49162-7_12>
 - RA-TLS (attestation-bound TLS), the analogous "bind attestation into the key exchange"
   pattern: <https://arxiv.org/abs/1801.05863>
-- In-repo attestation code: `server/azure_attestation_server/src/main.rs`,
+- In-repo attestation code: `server/attestation_server/src/main.rs`,
   `server/guest_attestation/veritee_attestation/document.py`,
   `cli/veritee/cli.py`
