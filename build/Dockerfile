@@ -23,7 +23,6 @@ RUN echo 'ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184  /tmp
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
 printf '%s\n' \
 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' \
-'deb-src [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' \
 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie-backports main contrib non-free non-free-firmware' \
 > /etc/apt/sources.list && \
 apt-get update
@@ -36,16 +35,8 @@ RUN apt-get install --assume-yes --no-install-recommends \
     test -s /etc/ssl/certs/ca-certificates.crt && \
     apt-get update
 RUN apt-get install --assume-yes --no-install-recommends \
-    cryptsetup=2:2.7.5-2 libcryptsetup-dev=2:2.7.5-2 \
+    cryptsetup=2:2.7.5-2 \
     git=1:2.47.3-0+deb13u1 \
-    meson=1.7.0-1 \
-    gcc=4:14.2.0-1 \
-    gperf=3.2.1-1 \
-    libcap-dev=1:2.75-10+b1 \
-    libmount-dev=2.41-5 \
-    libssl-dev=3.5.4-1~deb13u1 \
-    python3-jinja2=3.1.6-1 \
-    pkg-config=1.8.1-4 \
     btrfs-progs=6.14-1 \
     bubblewrap=0.11.0-2 \
     debian-archive-keyring=2025.1 \
@@ -226,6 +217,12 @@ COPY build/snp-os.sh /usr/local/bin/build-snp-os
 WORKDIR /workdir
 ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]
 
+FROM mkosi-builder AS docker-apt-install-test
+COPY veritee-os/docker-apt /workdir/docker-apt
+COPY --from=verified-docker-apt /workdir/docker-packages /workdir/docker-packages
+COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr /workdir/mkosi.pkgmngr
+ENTRYPOINT ["python3", "/workdir/docker-apt/install_test.py", "/root/.local/bin/mkosi", "/workdir/docker-packages", "/workdir/mkosi.pkgmngr", "/workdir/install-result.json"]
+
 FROM tools AS aws-snp-tool
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
 RUN apt-get install --assume-yes --no-install-recommends \
@@ -284,7 +281,9 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 RUN apt-get install --assume-yes --no-install-recommends libnftables1=1.1.3-1
 COPY --from=verified-docker-apt /workdir/docker-packages /tmp/docker-packages
 # Use the same verified Docker version in every isolated image exporter.
-RUN for package in /tmp/docker-packages/*.deb; do dpkg-deb -x "$package" /; done && \
+RUN for package in /tmp/docker-packages/*.deb; do \
+        dpkg-deb --fsys-tarfile "$package" | tar --extract --keep-directory-symlink --directory /; \
+    done && \
     rm -rf /tmp/docker-packages && dockerd --version
 COPY veritee-os/app-disk /src/app-disk
 COPY veritee-os/mkosi/extend-os.repart /src/extend-os.repart

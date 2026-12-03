@@ -132,9 +132,9 @@ def ensure_builder(repo, environment, verbose):
 def registry_config(registry='', token=''):
     """Credentials are mounted at runtime, never put in build arguments/layers."""
     auths = {}
-    if registry:
-        if not token:
-            raise BuildError('ACR authentication token is missing')
+    if token and not registry:
+        raise BuildError('An ACR token requires its registry hostname')
+    if registry and token:
         auths[registry] = {'auth': base64.b64encode(('00000000-0000-0000-0000-000000000000:' + token).encode()).decode()}
     user, password = os.getenv('DOCKERHUB_USER', ''), os.getenv('DOCKERHUB_TOKEN', '')
     if bool(user) != bool(password):
@@ -199,7 +199,7 @@ def run(command, *, repo, verbose=False, registry='', token=''):
     identifier = uuid.uuid4().hex
     image = 'veritee-build:' + identifier
     container = 'veritee-build-' + identifier
-    build_command = ['docker', 'buildx', 'build', '--builder', builder, '--load', '--progress', 'plain',
+    build_command = ['docker', 'buildx', 'build', '--builder', builder, '--no-cache', '--load', '--progress', 'plain',
                      '--file', str(repo / 'build/Dockerfile'),
                      '--target', target, '--platform', 'linux/amd64', '--tag', image]
     for key in PROXY_ENV:

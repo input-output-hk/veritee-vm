@@ -39,7 +39,7 @@ export_image() {
     docker tag "$image_id" "$alias"
     docker save --output "$destination" "$alias"
 }
-declare -A archives
+declare -A archives=()
 # Rendered text may end without a newline; still package its final image.
 while read -r reference alias archive extra || [[ -n "$reference" ]]; do
     [[ -z "$reference" || "$reference" == \#* ]] && continue
@@ -55,6 +55,14 @@ while read -r reference alias archive extra || [[ -n "$reference" ]]; do
     fi
     export_image "$reference" "$alias" "disk/container-images/$archive"
 done < /src/app-images.conf
+
+if [[ ${#archives[@]} -eq 0 ]]; then
+    echo "app-images.conf must contain an image" >&2
+    exit 2
+fi
+for archive in "${!archives[@]}"; do
+    [[ -f "disk/container-images/$archive" && -s "disk/container-images/$archive" ]] || { echo "Missing image archive: $archive" >&2; exit 1; }
+done
 
 if [[ ! -f disk/run.d/main ]]; then
     install -D -m 0755 /src/app-disk/run.d/main disk/run.d/main
