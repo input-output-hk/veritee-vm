@@ -6094,13 +6094,14 @@ def create_aws_vm(
     resume: Annotated[bool, typer.Option(help="Reuse a completed upload and saved resources; requires --deployment-id")] = False,
 ):
     """Deploy the experimental local AWS image with direct SEV-SNP enabled."""
-    from veritee import aws, aws_deploy, ssh_keys
+    from veritee import aws_deploy, ssh_keys
     if not debug and ssh_key:
         raise typer.BadParameter("--ssh-key requires --debug")
     try:
         keys = ssh_keys.collect_public_keys(ssh_key or []) if debug else []
-        output = image_dir or Path('local-aws-app-debug' if debug else 'local-aws-app')
-        result = aws_deploy.create(repo_root_from_cwd(), image_dir=output,
+        repository = repo_root_from_cwd()
+        output = image_dir or repository / ('local-aws-app-debug' if debug else 'local-aws-app')
+        result = aws_deploy.create(repository, image_dir=output,
             profile=profile, region=region, expected_account=account_id,
             subnet_id=subnet_id, instance_type=instance_type, keys=keys,
             ssh_cidr=ssh_source_cidr, debug=debug, deployment_id=deployment_id, resume=resume)
