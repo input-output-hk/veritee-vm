@@ -153,7 +153,7 @@ impl Collector {
         match tokio::time::timeout(REPORT_TIMEOUT, task).await {
             Ok(Ok(Ok(response))) => Ok(response),
             result => {
-                log::warn!("AWS SNP collection failed: {result:?}");
+                log::error!("AWS SNP collection failed: {result:?}");
                 Err(ServerError::ServiceUnavailable(
                     "could not collect fresh AWS SNP evidence".into(),
                 ))

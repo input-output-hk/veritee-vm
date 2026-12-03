@@ -13,7 +13,9 @@ use anyhow::{bail, ensure, Context};
 use sev::firmware::host::{CertTableEntry, CertType};
 use sev::parser::ByteParser;
 
-const MAX_CERT_TABLE_BYTES: usize = 64 * 1024;
+// Linux v6.14 get_ext_report() rejects certificates larger than
+// SEV_FW_BLOB_MAX_SIZE (include/linux/psp-sev.h), even if memory is available.
+const MAX_CERT_TABLE_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_CERTIFICATES: usize = 16;
 pub(crate) const MAX_CERTIFICATE_BYTES: usize = 16 * 1024;
 const ENTRY_BYTES: usize = 24;
@@ -205,6 +207,13 @@ mod tests {
     #[test]
     fn kernel_ioctl_number_matches_x86_64_uapi() {
         assert_eq!(libc::_IOWR::<GuestIoctl>(b'S' as u32, 2), 0xc0205302);
+    }
+
+    #[test]
+    fn certificate_buffer_matches_kernel_blob_limit() {
+        // Known ABI limit, separate from the parser's per-certificate bounds.
+        assert_eq!(std::mem::size_of::<CertificateBuffer>(), 0x4000);
+        assert_eq!(std::mem::align_of::<CertificateBuffer>(), 4096);
     }
 
     #[test]
