@@ -203,7 +203,7 @@ without a TPM.
     bundle, and begins per-session handshakes. `sk_e` never leaves the struct.
   - 3 new unit tests (epoch→attestation binding, manager-driven handshake round-trip, attester
     failure propagation) — **13 tests total**, all green.
-- `azure_attestation_server` crate (validated on CVM):
+- `attestation_server` crate (validated on CVM):
   - `get_attestation` delegates to shared `generate_attestation(nonce, payload)` for both
     **`maa`** and **`raw-report`** features (PR #11) — the single evidence path used by
     `GET /` and by Charles'/Lace-style clients. **No SNP/vTPM evidence gathering is
@@ -230,7 +230,7 @@ without a TPM.
   - `SessionError` (`Duplicate`/`Full`/`NotFound`/`WrongState`/`Akx`) and `SessionConfig`.
   - 6 new tests (store-driven full handshake incl. record exchange, duplicate-sid, capacity,
     unknown-complete, double-complete, eviction) — **19 tests total**, clippy `-D warnings` clean.
-- `azure_attestation_server` crate (validated on CVM):
+- `attestation_server` crate (validated on CVM):
   - `AppState { epoch, sessions }` with `FromRef` so handlers extract sub-state.
   - `POST /session` — `ClientHello { sid, nonceC }` → `{ enclaveSessionPub, signature }` (stores pending).
   - `POST /session/complete` — `{ sid, enc }` → `204` (derives + stores directional record keys).
@@ -239,7 +239,7 @@ without a TPM.
 
 ### Phase 3 — Record layer + decrypt-and-forward `POST /proxy` ✅ (implemented; superseded by Phase 7 HTTP tunnel)
 
-- `azure_attestation_server` crate (validated on CVM):
+- `attestation_server` crate (validated on CVM):
   - `POST /proxy` — `{ sid, ciphertext }` → `{ ciphertext }`. The handler `open`s the client
     record in-VM (`with_records`, aad = `sid`), forwards the plaintext to the DApp, then `seal`s
     the response on the `s2c` key. The store lock is **not** held across the upstream await

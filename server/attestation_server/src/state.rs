@@ -19,6 +19,15 @@ pub struct AppState {
     pub sessions: Arc<SessionStore>,
     pub upstream: DappUpstream,
     pub proxy_gates: Arc<ProxyGates>,
+    #[cfg(feature = "aws-snp")]
+    pub(crate) aws_collector: Arc<crate::platform::Collector>,
+}
+
+#[cfg(feature = "aws-snp")]
+impl FromRef<AppState> for Arc<crate::platform::Collector> {
+    fn from_ref(state: &AppState) -> Self {
+        state.aws_collector.clone()
+    }
 }
 
 impl FromRef<AppState> for Arc<EpochManager> {

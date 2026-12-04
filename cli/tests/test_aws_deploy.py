@@ -64,7 +64,8 @@ class AwsDeploymentTests(unittest.TestCase):
         sts.get_caller_identity.return_value = {'Account': '222222222222'}
         ec2.describe_instance_types.return_value = {'InstanceTypes': [{
             'ProcessorInfo': {'SupportedFeatures': ['amd-sev-snp']},
-            'SupportedBootModes': ['uefi'], 'VCpuInfo': {'DefaultVCpus': 2}}]}
+            'SupportedBootModes': ['uefi'], 'VCpuInfo': {'DefaultVCpus': 2},
+            'NitroTpmSupport': 'supported', 'NitroTpmInfo': {'SupportedVersions': ['2.0']}}]}
         ec2.describe_subnets.return_value = {'Subnets': [{
             'State': 'available', 'AvailabilityZone': 'eu-west-1a', 'VpcId': 'vpc-fixture'}]}
         ec2.describe_instance_type_offerings.return_value = {'InstanceTypeOfferings': [{}]}
@@ -108,6 +109,34 @@ class AwsDeploymentTests(unittest.TestCase):
                 self.assertEqual(set(allowed), ({443} if application else set()) | ({22} if debug else set()))
                 network = ec2.run_instances.call_args.kwargs['NetworkInterfaces'][0]
                 self.assertEqual(network['AssociatePublicIpAddress'], debug or application)
+                self.assertEqual(ec2.register_image.call_args.kwargs['TpmSupport'], 'v2.0')
+                saved = json.loads((root / '.temenos/deployments/aws/veritee-fixture/inventory.json').read_text())
+                self.assertEqual(saved['tpm_support'], 'v2.0')
+
+    def test_missing_nitrotpm_is_rejected_before_upload_or_launch(self):
+        for tpm in [{}, {'NitroTpmSupport': 'unsupported'},
+                    {'NitroTpmSupport': 'supported', 'NitroTpmInfo': {'SupportedVersions': ['1.2']}}]:
+            with self.subTest(tpm=tpm), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.make_image(root)
+                record = json.loads((root / 'aws-build.json').read_text())
+                record['debug'] = False
+                (root / 'aws-build.json').write_text(json.dumps(record))
+                sts, ec2 = mock.Mock(), mock.Mock()
+                sts.get_caller_identity.return_value = {'Account': '222222222222'}
+                ec2.describe_instance_types.return_value = {'InstanceTypes': [{
+                    'ProcessorInfo': {'SupportedFeatures': ['amd-sev-snp']},
+                    'SupportedBootModes': ['uefi'], **tpm}]}
+                with mock.patch.object(aws_deploy, 'session'), \
+                     mock.patch.object(aws_deploy, 'client', side_effect=lambda sdk, name: {'sts': sts, 'ec2': ec2, 'ebs': mock.Mock()}[name]), \
+                     mock.patch.object(aws_deploy, 'upload_snapshot') as upload, \
+                     self.assertRaisesRegex(ValueError, 'NitroTPM 2.0'):
+                    aws_deploy.create(root, image_dir=root, profile='fixture', region='eu-west-1',
+                        expected_account='222222222222', subnet_id='subnet-fixture', instance_type='m6a.large',
+                        keys=[], ssh_cidr=None, debug=False, deployment_id='veritee-fixture')
+                upload.assert_not_called()
+                ec2.register_image.assert_not_called()
+                ec2.run_instances.assert_not_called()
 
     def test_ownership_token_is_durable_before_creation_and_reused_on_resume(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -163,6 +192,7 @@ class AwsDeploymentTests(unittest.TestCase):
             state = {'account': '222222222222', 'deployment_id': 'veritee-fixture',
                 'region': 'eu-west-1', 'subnet_id': 'subnet-fixture', 'instance_type': 'm6a.large',
                 'raw_sha256': digest, 'debug': True, 'ssh_source_cidr': '192.0.2.1/32',
+                'tpm_support': 'v2.0',
                 'snapshot_id': 'snap-fixture', 'snapshot_readback_verified': True, 'phase': 'failed'}
             path = root / '.temenos/deployments/aws/veritee-fixture/inventory.json'
             path.parent.mkdir(parents=True)
@@ -265,11 +295,18 @@ class AwsDeploymentTests(unittest.TestCase):
                 ebs.get_snapshot_block.assert_not_called()
 
     def make_image(self, root):
+        from veritee.aws import boot_measurements
         (root/'disk.raw').write_bytes(b'fixture disk')
         (root/'disk.manifest').write_text('{}')
+        (root/'boot.efi').write_bytes(b'fixture UKI')
+        (root/'aws-pcrs.json').write_text(json.dumps({'Measurements': {
+            'HashAlgorithm': 'SHA384', 'PCR4': '04' * 48, 'PCR12': '00' * 48}}))
         record={'provider':'aws','purpose':'bare_attestation_prototype','debug':True,
                 'attestation_mode':'raw-sev-snp',
-                'artifacts':[os_release.file_descriptor(root/name) for name in ['disk.raw','disk.manifest']]}
+                'tpm_support':'v2.0',
+                'boot_measurements':boot_measurements(root),
+                'artifacts':[os_release.file_descriptor(root/name) for name in
+                             ['disk.raw','disk.manifest','boot.efi','aws-pcrs.json']]}
         (root/'aws-build.json').write_text(json.dumps(record))
 
     def test_image_drift_and_debug_mismatch_are_rejected(self):
@@ -279,6 +316,30 @@ class AwsDeploymentTests(unittest.TestCase):
                 aws_deploy.validate_image(root, False)
             (root/'disk.raw').write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'changed'):
+                aws_deploy.validate_image(root, True)
+
+    def test_boot_policy_and_retained_evidence_cannot_drift(self):
+        for target in ('boot.efi', 'aws-pcrs.json', 'aws-build.json'):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.make_image(root)
+                if target == 'aws-build.json':
+                    record = json.loads((root / target).read_text())
+                    record['boot_measurements']['pcrs']['4'] = '00' * 48
+                    (root / target).write_text(json.dumps(record))
+                else:
+                    (root / target).write_bytes(b'changed')
+                with self.assertRaises(ValueError):
+                    aws_deploy.validate_image(root, True)
+
+    def test_snp_only_build_is_rejected_before_it_can_be_deployed_as_nitrotpm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_image(root)
+            record = json.loads((root / 'aws-build.json').read_text())
+            record.pop('tpm_support')
+            (root / 'aws-build.json').write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'attestation mode'):
                 aws_deploy.validate_image(root, True)
 
     def test_wrong_account_rejected_before_ec2_or_ebs_clients_are_created(self):

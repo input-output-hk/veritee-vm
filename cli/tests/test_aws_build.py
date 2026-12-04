@@ -16,6 +16,19 @@ SOURCE = {'commit': 'a' * 40, 'tree': 'b' * 40, 'modified': True}
 
 
 class AwsBuildTests(unittest.TestCase):
+    def test_build_inputs_bind_the_unit_mask_target_without_reading_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self._repository(directory)
+            link = repo / 'veritee-os/mkosi/aws/common/mkosi.extra/etc/systemd/system/systemd-pcrmachine.service'
+            link.parent.mkdir(parents=True)
+            link.symlink_to('/dev/null')
+            name = link.relative_to(repo).as_posix()
+            original = aws._inputs(repo)[name]
+            self.assertEqual(original, os_release.digest(b'symlink\0/dev/null'))
+            link.unlink()
+            link.symlink_to('/different-target')
+            self.assertNotEqual(aws._inputs(repo)[name], original)
+
     def test_aws_projects_require_an_explicit_provider(self):
         source = ROOT / 'examples/aws-proof-server'
         metadata = json.loads((source / 'metadata.json').read_text())
@@ -110,6 +123,7 @@ class AwsBuildTests(unittest.TestCase):
         repo = Path(directory)
         for filename in ('build/Dockerfile', 'build/snp-os.sh', 'build/aws-snpguest-lock.patch',
                          'build/python-build.lock',
+                         'services/attestation_server.service',
                          'update_systemd.sh', 'veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
                          'veritee-os/bootstrap/ca-certificates_20250419_all.deb',
                          'veritee-os/mkosi/rootfs/mkosi.conf.j2',
@@ -122,6 +136,13 @@ class AwsBuildTests(unittest.TestCase):
             path = repo / f'veritee-os/mkosi/aws/{phase}/mkosi.extra/etc/build-input'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(phase.encode() + b'\n')
+        for filename in ('server/attestation_server/Cargo.toml',
+                         'server/attestation_server/Cargo.lock',
+                         'server/attestation_server/src/aws.rs',
+                         'server/akx/Cargo.toml', 'server/akx/src/lib.rs'):
+            path = repo / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture\n')
         helper = repo / 'veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist'
         helper.parent.mkdir(parents=True, exist_ok=True)
         helper.write_bytes(b'fixture\n')
@@ -148,6 +169,9 @@ class AwsBuildTests(unittest.TestCase):
                 (output / 'disk.manifest').write_text('{"packages": []}')
                 (output / 'initrd_image.cpio.zst').write_bytes(b'initrd')
                 (output / 'initrd.manifest').write_text('{"packages": []}')
+                (output / 'boot.efi').write_bytes(b'UKI')
+                (output / 'aws-pcrs.json').write_text(json.dumps({'Measurements': {
+                    'HashAlgorithm': 'SHA384', 'PCR4': '04' * 48, 'PCR12': '00' * 48}}))
                 return 'built'
             with mock.patch.object(os_release, 'source_identity', return_value=SOURCE):
                 aws.build_image(repo, verbose=False, run=execute)
@@ -156,6 +180,9 @@ class AwsBuildTests(unittest.TestCase):
             self.assertEqual(record['provider'], 'aws')
             self.assertEqual(record['source'], SOURCE)
             self.assertEqual(record['attestation_device'], '/dev/sev-guest')
+            self.assertEqual(record['tpm_support'], 'v2.0')
+            self.assertEqual(record['boot_measurements']['bank'], 'sha384')
+            self.assertEqual(record['boot_measurements']['pcrs'], {'4': '04' * 48, '12': '00' * 48})
             self.assertEqual(record['vmpl'], 0)
             self.assertEqual(record['inputs']['build/snp-os.sh'], os_release.digest(b'fixture\n'))
             shared_root = 'veritee-os/mkosi/rootfs/mkosi.repart/10-root.conf'
@@ -171,8 +198,22 @@ class AwsBuildTests(unittest.TestCase):
             self.assertFalse((output / 'os-build.json').exists())
             self.assertFalse((repo / 'local-base-os').exists())
 
+    def test_boot_policy_rejects_another_bank_or_external_command_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'aws-pcrs.json'
+            for algorithm, pcr4, pcr12 in (('SHA256', '04' * 32, '00' * 32),
+                                          ('SHA384', '04' * 48, '12' * 48),
+                                          ('SHA384', '04' * 32, '00' * 48),
+                                          ('SHA384', 'AB' * 48, '00' * 48)):
+                with self.subTest(algorithm=algorithm, pcr4=pcr4, pcr12=pcr12):
+                    output.write_text(json.dumps({'Measurements': {
+                        'HashAlgorithm': algorithm, 'PCR4': pcr4, 'PCR12': pcr12}}))
+                    with self.assertRaises(ValueError):
+                        aws.boot_measurements(directory)
+
     def test_aws_build_rejects_input_drift_even_when_git_was_already_dirty(self):
         for relative in ('veritee-os/config-aws.yaml',
+                         'server/attestation_server/src/aws.rs',
                          'veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab'):
             with self.subTest(input=relative), tempfile.TemporaryDirectory() as directory:
                 repo = self._repository(directory)

@@ -2,7 +2,7 @@
 //! `akx` public API. It exists so the Python reference client
 //! (`cli/veritee/attested_channel.py`) can be exercised **end to end
 //! against the real Rust crypto off-CVM**, where the production server
-//! (`azure_attestation_server`) cannot build (it needs `tss-esapi`).
+//! (`attestation_server`) cannot build (it needs `tss-esapi`).
 //!
 //! Protocol: one JSON object per line.
 //!

@@ -23,6 +23,13 @@ for phase in initrd rootfs; do
         /root/.local/bin/mkosi --debug
     )
 done
+if [[ "$OS_CONFIG" == config-aws.yaml || "$OS_CONFIG" == config-aws.debug.yaml ]]; then
+    # mkosi retains the same UKI placed at EFI/BOOT/BOOTX64.EFI. Derive boot
+    # policy from build output, never by accepting PCRs reported by a guest.
+    nitro-tpm-pcr-compute --image rootfs/image.efi > /workdir/out/aws-pcrs.json
+    cp rootfs/image.efi /workdir/out/boot.efi
+    chown "$OUTPUT_UID:$OUTPUT_GID" /workdir/out/aws-pcrs.json /workdir/out/boot.efi
+fi
 cp --sparse=always rootfs/image.raw /workdir/out/disk.raw
 cp rootfs/image.manifest /workdir/out/disk.manifest
 cp initrd/image /workdir/out/initrd_image.cpio.zst

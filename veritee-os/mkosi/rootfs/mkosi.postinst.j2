@@ -34,6 +34,7 @@ systemctl --root="$BUILDROOT" mask ssh.service ssh.socket
 systemctl --root="$BUILDROOT" mask cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service
 {% endif %}
 systemctl --root="$BUILDROOT" enable docker.service containerd.service veritee-persist.service veritee-app.service
+systemctl --root="$BUILDROOT" enable attestation_server.service
 ln -sf ../run/systemd/resolve/stub-resolv.conf "$BUILDROOT/etc/resolv.conf"
 {% endif %}
 
