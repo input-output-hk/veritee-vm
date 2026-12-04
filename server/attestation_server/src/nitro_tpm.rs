@@ -36,6 +36,7 @@ pub struct AuthenticatedDocument {
     pub(crate) module_id: String,
     pub(crate) timestamp_ms: u64,
     pub(crate) pcrs: BTreeMap<u8, Vec<u8>>,
+    pub(crate) snp_report_id: [u8; 32],
 }
 
 impl AuthenticatedDocument {
@@ -47,6 +48,12 @@ impl AuthenticatedDocument {
     }
     pub fn pcrs(&self) -> &BTreeMap<u8, Vec<u8>> {
         &self.pcrs
+    }
+
+    /// Guest ID from the associated SNP report. Its AMD signature must be
+    /// validated separately; the service profile checks its PCR15 commitment.
+    pub fn snp_report_id(&self) -> &[u8; 32] {
+        &self.snp_report_id
     }
 
     /// EC2 identity from the authenticated Nitro module ID, never a request field.
@@ -355,6 +362,7 @@ fn verify_with_root(
         );
     }
     Ok(AuthenticatedDocument {
+        snp_report_id: report.report_id,
         module_id: module_id.to_owned(),
         timestamp_ms,
         pcrs,
@@ -380,6 +388,7 @@ mod tests {
             version: 2,
             sig_algo: 1,
             report_data: snp_report_data(&NONCE, document),
+            report_id: [0xef; 32],
             chip_id: [1; 64],
             ..Default::default()
         }
@@ -699,13 +708,13 @@ mod tests {
         use crate::aws_measurements::ServiceBinding;
         let fixture = Fixture::new(false);
         let binding = ServiceBinding {
-            version: 1,
+            version: crate::aws_measurements::SERVICE_BINDING_VERSION,
             application_root_hash: "ab".repeat(32),
             tls_spki_sha256: BTreeMap::from([("proof.example.test".into(), "cd".repeat(32))]),
         };
         for approved in [true, false] {
             let pcr15 = if approved {
-                binding.expected_pcr().unwrap().to_vec()
+                binding.expected_pcr(&[0xef; 32]).unwrap().to_vec()
             } else {
                 vec![0; 48]
             };
@@ -747,6 +756,61 @@ mod tests {
                 )
                 .is_err());
         }
+    }
+
+    #[test]
+    fn another_snp_guest_cannot_reuse_the_signed_service_measurements() {
+        use crate::aws_measurements::{ServiceBinding, SERVICE_BINDING_VERSION};
+        let fixture = Fixture::new(false);
+        let binding = ServiceBinding {
+            version: SERVICE_BINDING_VERSION,
+            application_root_hash: "ab".repeat(32),
+            tls_spki_sha256: BTreeMap::from([("proof.example.test".into(), "cd".repeat(32))]),
+        };
+        let document = fixture.document(|fields| {
+            replace(
+                fields,
+                "nitrotpm_pcrs",
+                Value::Map(vec![
+                    (Value::Integer(4.into()), Value::Bytes(vec![4; 48])),
+                    (Value::Integer(12.into()), Value::Bytes(vec![0; 48])),
+                    (
+                        Value::Integer(15.into()),
+                        Value::Bytes(binding.expected_pcr(&[0xef; 32]).unwrap().to_vec()),
+                    ),
+                ]),
+            )
+        });
+        let check = |claims: &AuthenticatedDocument| {
+            binding.verify(
+                claims,
+                &[4; 48],
+                &[0; 48],
+                &[0xab; 32],
+                "proof.example.test",
+                &[0xcd; 32],
+            )
+        };
+        assert!(check(&fixture.verify(&document).unwrap()).is_ok());
+
+        // Structural SNP fixture only; the hardware test supplies AMD-signed
+        // reports. A different guest can commit the same document/challenge,
+        // but its immutable REPORT_ID cannot satisfy the boot PCR15 binding.
+        let mut other = AttestationReport::from_bytes(&snp(&document)).unwrap();
+        other.report_id = [0x11; 32];
+        let claims = verify_with_root(
+            &document,
+            &NONCE,
+            &other.to_bytes().unwrap(),
+            NOW_MS,
+            fixture.root.clone(),
+        )
+        .unwrap();
+        assert_eq!(claims.snp_report_id(), &[0x11; 32]);
+        assert!(check(&claims)
+            .unwrap_err()
+            .to_string()
+            .contains("PCR 15 does not match"));
     }
 
     #[test]

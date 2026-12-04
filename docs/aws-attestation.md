@@ -7,13 +7,15 @@ The server's `aws-snp` backend also collects a signed NitroTPM document through
 AWS's pinned `nitro-tpm-attest` Rust library. Collection uses local devices;
 it needs no EC2 API or KMS lookup. Azure HCL is not part of this backend.
 
-**AWS admission remains blocked.** The offline verifier authenticates AWS's
-signature and PCRs, but the current protocol does not establish an independent,
-hardware-certified association between NitroTPM and the SNP guest. Matching
-challenges and signed cross-reference hashes do not close that gap. The
-measurement profile and integrated version-3 HTTP binding have passed fresh
-debug CVM boot and reboot tests. These functional checks do not enable Warden
-admission or establish hardware co-residence.
+**AWS Warden admission remains disabled.** The verifier authenticates AWS's
+signature and PCRs; AMD signature/TCB validation is a separate required check.
+Service-binding version 2 additionally measures the local SNP guest ID into
+PCR15 before application setup, then checks it against the AMD-signed report.
+This association relies on the approved measured startup code and the local
+SNP guest-request channel. It is not an independent platform-certified binding
+like Azure HCL's attestation-key binding. The prior version-3 HTTP flow passed
+debug CVM boot and reboot tests; the new PCR15 profile needs its own live test.
+Neither result enables Warden admission.
 
 For a debug test with the proof-server example, install the CLI's AWS extra and
 authenticate an AWS profile, then run from the repository root:
@@ -128,7 +130,7 @@ The response has a separate AWS evidence mode:
       "certificates": [{ "kind": "vlek", "der": "<base64 DER certificate>" }],
       "nitrotpm_document": "<base64 COSE_Sign1 document>",
       "service_binding": {
-        "version": 1,
+        "version": 2,
         "application_root_hash": "<64 lowercase hex characters>",
         "tls_spki_sha256": { "proof.aws.example.test": "<64 lowercase hex characters>" }
       },
@@ -203,8 +205,8 @@ that arbitrary SNP and TPM evidence came from the same VM. A caller-supplied
 `public_key` in the NitroTPM document is not a certified TPM-owned AK. These
 claims must not be inferred from the document's valid AWS signature. A separate
 guest AK is not required to authenticate AWS's directly signed PCRs; its absence
-is not the issue. The unresolved requirement is the hardware association between
-the two evidence sources. See
+is not the issue. The measured guest-ID association below adds a check with
+different trust assumptions from a platform-certified SNP/TPM association. See
 [AWS's validation rules](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-validate.html)
 and the [official Rust collector](https://github.com/aws/NitroTPM-Tools).
 
@@ -249,19 +251,27 @@ report. Signature, freshness, approved PCRs, app-root and actual TLS-peer checks
 remain required. An API lookup alone never authorizes a DApp. Warden integration
 and production admission are not enabled by this helper.
 
-The new measured guest profile reserves SHA-384 PCR15 for the application and
-TLS binding. Before starting application setup or containers, verified app setup
-extends `SHA384("veritee-aws-app-root-v1\0" || binary_app_root)` and then 48 zero
-bytes, starting from a zero PCR. The server uses Caddy's own configuration parser
+Service-binding version 2 reserves SHA-384 PCR15 for the application, SNP guest
+and TLS binding. Before starting application setup or containers, verified app
+setup obtains the firmware-assigned `REPORT_ID` through `/dev/sev-guest`, using
+a fresh local challenge. Starting from a zero PCR, it extends
+`SHA384("veritee-aws-app-root-v1\0" || binary_app_root)`, then 48 zero bytes, then
+`SHA384("veritee-aws-snp-guest-v1\0" || binary_report_id)`.
+The ID stays stable for the SNP guest's lifetime; recreating that guest can
+change it, as observed after reboot in the earlier tests. It is not a new
+per-request ID and is never accepted from a caller or echoed JSON field.
+
+The server uses Caddy's own configuration parser
 to obtain exact endpoint hostnames and reads their serving public keys locally.
 It then extends `SHA384("veritee-aws-tls-spki-v1\0" || compact_sorted_host_to_spki_json)`.
 The labels end in a single NUL byte; SPKI values are lowercase SHA-256 hashes
-of DER SubjectPublicKeyInfo. Both domains and extension operations use SHA-384.
+of DER SubjectPublicKeyInfo. All event hashes and extensions use SHA-384.
 systemd's machine/filesystem PCR15 writers are masked in both boot phases.
 
 `ServiceBinding::verify` checks the AWS-authenticated PCR4/PCR12 against the
 retained, independently trusted build policy and reconstructs PCR15 from the
-expected app root and supplied TLS evidence. It also checks the actual TLS
+expected app root, the associated report's `REPORT_ID` and supplied TLS evidence.
+The report's AMD signature must be verified before trusting that ID. It also checks the actual TLS
 peer's SPKI and expected hostname, supplied by the client independently of the
 response. A changed root, key, PCR or malformed binding fails. A base image
 without an app emits diagnostic evidence without `service_binding`; it cannot
@@ -269,10 +279,11 @@ pass this service check. A serving key change after measurement also fails
 collection until the VM boots afresh.
 
 These checks authenticate the AWS PCR profile and its declared service binding.
-They do not supply AMD signature/TCB validation or prove SNP/NitroTPM hardware
-co-residence. Even a successful service-profile check is insufficient for AWS
-admission under the required joint-hardware policy. Debug root access also
-precludes release isolation guarantees.
+A report from another SNP guest cannot satisfy the measured ID without changing
+PCR15. This is a startup-code binding, not independent hardware certification
+of co-residence, and it does not supply AMD signature/TCB validation. Debug root
+access also precludes release isolation guarantees. Service-binding version 1
+is rejected rather than silently skipping the new guest-ID check.
 
 Host certificate tables are limited to a fixed 16-KiB buffer, with bounds,
 terminator, duplicate-GUID and overlap checks before copying entries.
@@ -286,9 +297,8 @@ Cancellation/timeout retains the gate until collection finishes. Requesting bina
 The shared epoch-key/session routes use the same AWS collector. Their presence
 does not establish an authenticated software measurement: the SNP launch report
 alone does not bind the running OS/app disk or Caddy certificate. The NitroTPM
-document authenticates PCR values, but the new boot/application/TLS profile
-still needs a fresh combined-device boot test and an approved SNP hardware
-association. Warden and SDK verification, proxy policy installation
+document authenticates PCR values; the new guest-ID profile still needs a
+fresh combined-device boot test. Warden and SDK verification, proxy policy installation
 and attested TLS verification remain required integration work. The example's
 internal-CA bootstrap still needs the diagnostic trust procedure below.
 

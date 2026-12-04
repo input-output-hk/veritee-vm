@@ -108,8 +108,10 @@ fn main() -> Result<()> {
             "timestamp_ms": claims.timestamp_ms(),
             "matched_pcrs": expected,
             "service_measurements_verified": service_checked,
+            "boot_measured_snp_guest_binding_verified": service_checked,
+            "snp_report_id": claims.snp_report_id().iter().map(|b| format!("{b:02x}")).collect::<String>(),
             "amd_snp_signature_checked": false,
-            "same_vm_binding_checked": false,
+            "platform_certified_snp_tpm_binding_checked": false,
             "os_app_tls_authorized": false
         })
     );

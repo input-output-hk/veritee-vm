@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use attestation_server::aws_measurements::{
-    app_event, decode_root, setup_pcr, ServiceBinding, ZERO,
+    app_event, decode_root, guest_event, setup_pcr, ServiceBinding, SERVICE_BINDING_VERSION, ZERO,
 };
 use openssl::hash::MessageDigest;
 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
@@ -76,7 +76,8 @@ fn app_root() -> Result<String> {
 /// Called from verified app setup before starting any application container.
 pub(crate) fn measure_app() -> Result<()> {
     let root = decode_root(&app_root()?)?;
-    let expected = setup_pcr(&root);
+    let guest_id = crate::aws_snp::local_guest_id()?;
+    let expected = setup_pcr(&root, &guest_id);
     let mut tpm = local_tpm()?;
     let current = read_pcr(&mut tpm)?;
     if current == expected {
@@ -88,9 +89,10 @@ pub(crate) fn measure_app() -> Result<()> {
     );
     extend_pcr(&mut tpm, app_event(&root))?;
     extend_pcr(&mut tpm, ZERO)?;
+    extend_pcr(&mut tpm, guest_event(&guest_id))?;
     ensure!(
         read_pcr(&mut tpm)? == expected,
-        "application PCR15 extension failed"
+        "application and SNP guest PCR15 extension failed"
     );
     Ok(())
 }
@@ -203,7 +205,7 @@ fn initialize_binding(config: Value) -> Result<()> {
     let mut endpoints = BTreeSet::new();
     hosts(&config, &mut endpoints)?;
     let mut binding = ServiceBinding {
-        version: 1,
+        version: SERVICE_BINDING_VERSION,
         application_root_hash: app_root()?,
         tls_spki_sha256: endpoints
             .into_iter()
@@ -215,11 +217,12 @@ fn initialize_binding(config: Value) -> Result<()> {
         *spki = local_spki(host)?;
     }
     let mut tpm = local_tpm()?;
-    let expected = binding.expected_pcr()?;
+    let guest_id = crate::aws_snp::local_guest_id()?;
+    let expected = binding.expected_pcr(&guest_id)?;
     let current = read_pcr(&mut tpm)?;
     if current != expected {
         ensure!(
-            current == setup_pcr(&decode_root(&binding.application_root_hash)?),
+            current == setup_pcr(&decode_root(&binding.application_root_hash)?, &guest_id),
             "TLS measurement requires the verified application setup state"
         );
         extend_pcr(&mut tpm, binding.tls_event()?)?;

@@ -10,6 +10,8 @@
 use std::{fs::File, os::fd::AsRawFd};
 
 use anyhow::{bail, ensure, Context};
+use ring::rand::{SecureRandom, SystemRandom};
+use sev::firmware::guest::AttestationReport;
 use sev::firmware::host::{CertTableEntry, CertType};
 use sev::parser::ByteParser;
 
@@ -20,6 +22,26 @@ pub(crate) const MAX_CERTIFICATES: usize = 16;
 pub(crate) const MAX_CERTIFICATE_BYTES: usize = 16 * 1024;
 const ENTRY_BYTES: usize = 24;
 pub(crate) const REPORT_BYTES: usize = 1184;
+
+/// Read this guest's firmware-assigned identity over the kernel's authenticated
+/// SNP guest-request channel. No caller-supplied identity is measured at boot.
+pub(crate) fn local_guest_id() -> anyhow::Result<[u8; 32]> {
+    let mut challenge = [0; 64];
+    SystemRandom::new()
+        .fill(&mut challenge)
+        .map_err(|_| anyhow::anyhow!("generate local SNP identity challenge"))?;
+    let (bytes, _) = collect_report(challenge)?;
+    let report =
+        AttestationReport::from_bytes(&bytes).context("parse local SNP identity report")?;
+    ensure!(
+        matches!(report.version, 2 | 3 | 5)
+            && report.vmpl == 0
+            && report.sig_algo == 1
+            && report.report_data == challenge,
+        "local SNP identity report has an unexpected profile or challenge"
+    );
+    Ok(report.report_id)
+}
 
 #[repr(C)]
 struct ReportRequest {
