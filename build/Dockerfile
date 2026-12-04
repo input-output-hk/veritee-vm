@@ -287,7 +287,7 @@ ENTRYPOINT ["python3", "/workdir/docker-apt/install_test.py", "/root/.local/bin/
 FROM tools AS aws-snp-tool
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
 RUN apt-get install --assume-yes --no-install-recommends \
-    curl=8.14.1-2+deb13u2 gcc=4:14.2.0-1 make=4.4.1-2 musl-tools=1.2.5-3 perl=5.40.1-6 patch=2.8-2
+    build-essential=12.12 curl=8.14.1-2+deb13u2 make=4.4.1-2 musl-tools=1.2.5-3 perl=5.40.1-6 patch=2.8-2
 ARG RUSTUP_VERSION="1.28.1"
 ARG RUST_TOOLCHAIN="1.89.0"
 ARG RUSTUP_SHA256="a3339fb004c3d0bb9862ba0bce001861fe5cbde9c10d16591eb3f39ee6cd3e7f"
