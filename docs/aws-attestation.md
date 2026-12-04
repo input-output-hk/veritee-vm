@@ -11,9 +11,9 @@ it needs no EC2 API or KMS lookup. Azure HCL is not part of this backend.
 signature and PCRs, but the current protocol does not establish an independent,
 hardware-certified association between NitroTPM and the SNP guest. Matching
 challenges and signed cross-reference hashes do not close that gap. The
-measurement profile below has passed a debug CVM test. The newer document-hash
-binding has passed a standalone hardware experiment; its integrated version-3
-HTTP image still needs a fresh boot test. Neither test enables Warden admission.
+measurement profile and integrated version-3 HTTP binding have passed fresh
+debug CVM boot and reboot tests. These functional checks do not enable Warden
+admission or establish hardware co-residence.
 
 For a debug test with the proof-server example, install the CLI's AWS extra and
 authenticate an AWS profile, then run from the repository root:
@@ -215,6 +215,21 @@ changed nonces/payloads and tampered signatures were rejected. It reused the
 existing debug HTTP collector and requested the new SNP commitment through the
 installed device helper; it did not boot the version-3 HTTP implementation or
 establish hardware co-residence. The test VM was stopped afterwards.
+
+The integrated version-3 debug image was then packaged and deployed to a new
+EC2 SNP/NitroTPM VM. Fresh HTTP evidence, both signatures, nonce/payload binding,
+boot/app/TLS measurements and proof-server `/version`, `/check` and `/prove`
+passed before and after reboot. Signature/binding verification also passed in
+a network namespace without network access. The CA changed after reboot and
+the old CA was rejected; Docker/Caddy state remained in RAM. The unchanged
+application inputs reproduced their earlier application root.
+
+The sequential HTTPS run returned 139 verified reports in 60.26 seconds
+(about 138/minute, p95 449 ms), including collection, TLS and network latency;
+independent verification ran outside the timed interval. Eight simultaneous
+clients produced one verified response and seven bounded busy 503s. The VM was
+confirmed stopped after testing. These are debug-image results, not release
+isolation, attested-proxy or Warden admission validation.
 
 For the service-profile comparison, the example also accepts a fifth file,
 `SERVICE_INPUTS.json`, with `binding` copied from the response and independently
