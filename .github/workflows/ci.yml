@@ -219,8 +219,34 @@ jobs:
       - name: Test debug request policy (raw SEV-SNP)
         run: cargo test --locked --no-default-features --features "raw-report,dev-unbound-attestation" 'attestation_input_tests::'
 
-      - name: Test AWS SNP collection and shared proxy
-        run: cargo test --locked --no-default-features --features aws-snp
+  aws-attestation-server-tests:
+    name: AWS SNP and NitroTPM attestation
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: server/attestation_server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake libssl-dev libtss2-dev=4.0.1-7.1ubuntu5.1
+
+      - name: Install AWS collector's Rust toolchain
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server/attestation_server
+          key: aws-nitrotpm
+
+      - name: Test AWS collection, offline verification and shared proxy
+        run: cargo test --locked --all-targets --no-default-features --features aws-snp
+
+      - name: Build offline verifier without the TPM collector
+        run: cargo build --locked --no-default-features --features nitro-tpm-verification --example verify_nitro_tpm
 
   cli-tests:
     name: Veritee CLI helper tests

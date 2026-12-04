@@ -1,9 +1,19 @@
-# AWS bare SNP attestation
+# AWS SNP and NitroTPM attestation
 
 The experimental AWS profile builds an Ubuntu 24.04 EC2 disk with an AWS kernel,
 ENA/NVMe support, cloud-init SSH provisioning and a pinned `snpguest` binary.
 The tool and HTTP server collect reports directly from `/dev/sev-guest` at VMPL0.
-The server's `aws-snp` backend does not include Azure HCL or TPM dependencies.
+The server's `aws-snp` backend also collects a signed NitroTPM document through
+AWS's pinned `nitro-tpm-attest` Rust library. Collection uses local devices;
+it needs no EC2 API or KMS lookup. Azure HCL is not part of this backend.
+
+**AWS admission remains blocked.** The offline verifier authenticates AWS's
+signature and PCRs, but the current protocol does not establish an independent,
+hardware-certified association between NitroTPM and the SNP guest. Matching
+challenges and signed cross-reference hashes do not close that gap. The
+measurement profile below has passed a debug CVM test. The newer document-hash
+binding has passed a standalone hardware experiment; its integrated version-3
+HTTP image still needs a fresh boot test. Neither test enables Warden admission.
 
 For a debug test with the proof-server example, install the CLI's AWS extra and
 authenticate an AWS profile, then run from the repository root:
@@ -24,13 +34,18 @@ veritee create-aws-vm --profile your-profile --region eu-west-1 \
 
 Debug outputs are `local-aws-snp-debug/` and `local-aws-app-debug/`; release
 outputs omit `-debug`. Base builds retain the raw disk, rootfs/initrd package
-inventories, the initrd and `aws-build.json` with source identity, build-input
-hashes and artifact hashes. Packaged images also retain their partition inventory.
+inventories, the initrd, `boot.efi`, `aws-pcrs.json` and `aws-build.json` with
+source identity, build-input hashes and artifact hashes. The pinned official
+`nitro-tpm-pcr-compute` 1.2.0 calculator derives SHA-384 PCR4 and PCR12 from the
+built UKI for standard UEFI boot. Packaged images retain those base measurements
+and their partition inventory; expected values never come from the live guest.
 AWS needs neither Azure credentials nor ACR publication. The Azure default still
 writes `local-base-os/`.
 
 The CLI uploads the disk to an encrypted EBS snapshot, verifies its blocks by
-reading them back, registers a UEFI AMI and launches with `AmdSevSnp=enabled`.
+reading them back, registers a UEFI AMI with NitroTPM 2.0 and launches with
+`AmdSevSnp=enabled`. Instance types without either capability are rejected
+before disk upload.
 Inventory is retained under `.temenos/deployments/aws/<deployment-id>/`.
 `--resume` continues an incomplete deployment using its saved resources. A
 changed image or launch configuration uses a new deployment ID and a new VM.
@@ -39,7 +54,8 @@ Debug cloud-init installs the supplied public keys for `ubuntu`; root/password
 SSH logins stay disabled. Repeat `--ssh-key` for more inputs. Each input can be
 an inline public key or a file containing multiple public keys. Debug SSH is
 limited to the supplied IPv4 `/32`. Packaged DApps get a public IPv4 address
-and accept HTTPS on TCP 443 from all IPv4 addresses. Release images disable SSH.
+and accept HTTPS on TCP 443 from all IPv4 addresses. Release images disable SSH
+and cloud-init so EC2 user data cannot inject unmeasured root commands.
 
 Both providers use the same rootfs/initrd Jinja templates, boot hooks and
 partition definitions: an ESP, a SquashFS OS root and its dm-verity hash tree,
@@ -104,49 +120,160 @@ The response has a separate AWS evidence mode:
 
 ```json
 {
-  "version": "1",
+  "version": "3",
   "attestation": {
-    "mode": "aws_sev_snp",
+    "mode": "aws_sev_snp_nitro_tpm",
     "evidence": {
       "report": "<base64 binary SNP report>",
       "certificates": [{ "kind": "vlek", "der": "<base64 DER certificate>" }],
+      "nitrotpm_document": "<base64 COSE_Sign1 document>",
+      "service_binding": {
+        "version": 1,
+        "application_root_hash": "<64 lowercase hex characters>",
+        "tls_spki_sha256": { "proof.aws.example.test": "<64 lowercase hex characters>" }
+      },
       "request": { "nonce": "<client-nonce>", "payload": "<optional-string>" }
     }
   }
 }
 ```
 
-`report_data` is SHA-512 of `veritee-aws-snp-http-v1\0` followed by compact UTF-8
-JSON with `nonce` first and `payload` second when present. For example, compute
-the expected 64 bytes from the **original client values**:
+The collector obtains the signed NitroTPM document first, using a challenge
+derived from the client's nonce and payload. It then places a commitment to
+those client inputs and the SHA-256 of the exact Nitro document in SNP
+`report_data`. There is no circular dependency between the documents.
+
+For response version 3, compute both expected values from the **original client
+values** and the received document's decoded COSE bytes:
 
 ```python
-expected = hashlib.sha512(
-    b"veritee-aws-snp-http-v1\0"
+challenge = hashlib.sha512(
+    b"veritee-aws-snp-http-v2\0"
     + json.dumps({"nonce": nonce, "payload": payload},
                  ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 ).digest()
+expected_report_data = hashlib.sha512(
+    b"veritee-aws-snp-nitrotpm-binding-v1\0"
+    + challenge
+    + hashlib.sha256(nitrotpm_document).digest()
+).digest()
 ```
 
-Omit the payload field when absent. Check these bytes against the signed report,
+The client-challenge encoding is retained from version 2; version 3 changes
+the SNP commitment to include the Nitro document. Omit the payload field when
+absent. Check `expected_report_data` against the signed report,
 then verify its signature, endorsement certificate/TCB, VMPL, debug policy and
 expected launch measurement against independently configured trust. Certificates
 returned by the host are evidence, not trust anchors. Shared tenancy normally
 supplies a VLEK; the collector also accepts a supplied VCEK for a VCEK-signed
 report, but does not fetch a missing certificate from KDS.
 
-Host certificate tables are limited to a fixed 64-KiB buffer, with bounds,
+The NitroTPM document carries `challenge` as its signed `nonce`. No SNP-report
+hash is requested in `user_data`: the SNP report is collected afterwards and
+binds the Nitro document instead. Hash its original bytes; do not reserialize
+CBOR or strip an optional COSE tag. Reject substituted documents even when
+their signatures and client nonces are individually valid. Version 2 used the
+opposite ordering and is not accepted under this version's binding rules.
+NitroTPM PCRs
+are authenticated by AWS's COSE signature and certificate chain, verified
+against the separately pinned AWS Nitro root. The supplied certificate bundle
+cannot add another trust anchor. Certificate validity uses the verifier's clock;
+the document must also be at most five minutes old, with five seconds of future
+clock skew allowed.
+
+The standalone example verifies the NitroTPM document without a TPM, AWS login
+or network access. Save the decoded document, expected 64-byte client challenge and
+SNP report as binary files. Supply expected PCR values from a trusted policy as
+a JSON object, for example `{"4":"<expected PCR4 hex>","12":"<expected PCR12 hex>"}`;
+do not copy them from the response being checked. AWS's standard-boot policy
+needs both PCR4 and PCR12 to cover the boot binary and command line; this
+comparison alone is still not full OS/app/TLS authorization:
+
+```sh
+cargo run --manifest-path server/attestation_server/Cargo.toml --locked \
+  --no-default-features --features nitro-tpm-verification \
+  --example verify_nitro_tpm -- \
+  document.cbor expected-client-challenge.bin snp-report.bin expected-pcrs.json
+```
+
+Build the example once before disconnecting; its binary verifies evidence
+offline. AMD signature/TCB validation and OS/app/TLS authorization remain
+separate checks. The cross-reference and common challenge alone do not prove
+that arbitrary SNP and TPM evidence came from the same VM. A caller-supplied
+`public_key` in the NitroTPM document is not a certified TPM-owned AK. These
+claims must not be inferred from the document's valid AWS signature. A separate
+guest AK is not required to authenticate AWS's directly signed PCRs; its absence
+is not the issue. The unresolved requirement is the hardware association between
+the two evidence sources. See
+[AWS's validation rules](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-validate.html)
+and the [official Rust collector](https://github.com/aws/NitroTPM-Tools).
+
+A standalone EC2 experiment on 4 December 2026 verified two fresh evidence
+pairs, including AWS and AMD signatures, nonce/payload binding, expected boot
+PCRs, application root and the actual TLS peer. Swapped documents/reports,
+changed nonces/payloads and tampered signatures were rejected. It reused the
+existing debug HTTP collector and requested the new SNP commitment through the
+installed device helper; it did not boot the version-3 HTTP implementation or
+establish hardware co-residence. The test VM was stopped afterwards.
+
+For the service-profile comparison, the example also accepts a fifth file,
+`SERVICE_INPUTS.json`, with `binding` copied from the response and independently
+supplied `expected_application_root`, `peer_hostname` and
+`peer_certificate_pem`. Capture the peer certificate from the same TLS connection
+that returned the evidence; never copy an alleged peer key or expected root from
+the response. Successful comparison reports `service_measurements_verified`;
+it is not complete AMD verification or Warden admission.
+
+The online enrollment prototype additionally derives the EC2 instance ID from
+the authenticated Nitro `module_id`, then queries that exact instance through
+the verifier's configured AWS credentials/account/region. The read-only helper
+in `cli/veritee/aws_attestation.py` rejects a different account/instance, missing
+or disabled SNP, non-running instances and API errors. It confirms AWS's SNP
+configuration for Nitro's instance, not the physical origin of the separate AMD
+report. Signature, freshness, approved PCRs, app-root and actual TLS-peer checks
+remain required. An API lookup alone never authorizes a DApp. Warden integration
+and production admission are not enabled by this helper.
+
+The new measured guest profile reserves SHA-384 PCR15 for the application and
+TLS binding. Before starting application setup or containers, verified app setup
+extends `SHA384("veritee-aws-app-root-v1\0" || binary_app_root)` and then 48 zero
+bytes, starting from a zero PCR. The server uses Caddy's own configuration parser
+to obtain exact endpoint hostnames and reads their serving public keys locally.
+It then extends `SHA384("veritee-aws-tls-spki-v1\0" || compact_sorted_host_to_spki_json)`.
+The labels end in a single NUL byte; SPKI values are lowercase SHA-256 hashes
+of DER SubjectPublicKeyInfo. Both domains and extension operations use SHA-384.
+systemd's machine/filesystem PCR15 writers are masked in both boot phases.
+
+`ServiceBinding::verify` checks the AWS-authenticated PCR4/PCR12 against the
+retained, independently trusted build policy and reconstructs PCR15 from the
+expected app root and supplied TLS evidence. It also checks the actual TLS
+peer's SPKI and expected hostname, supplied by the client independently of the
+response. A changed root, key, PCR or malformed binding fails. A base image
+without an app emits diagnostic evidence without `service_binding`; it cannot
+pass this service check. A serving key change after measurement also fails
+collection until the VM boots afresh.
+
+These checks authenticate the AWS PCR profile and its declared service binding.
+They do not supply AMD signature/TCB validation or prove SNP/NitroTPM hardware
+co-residence. Even a successful service-profile check is insufficient for AWS
+admission under the required joint-hardware policy. Debug root access also
+precludes release isolation guarantees.
+
+Host certificate tables are limited to a fixed 16-KiB buffer, with bounds,
 terminator, duplicate-GUID and overlap checks before copying entries.
 HTTP challenges use fresh reports. Collection is serialized, with no waiting
 queue: concurrent requests receive 503 and can retry. A hardware failure or
-ten-second timeout also returns 503; cancellation/timeout retains the hardware
-gate until the blocking ioctl finishes. Requesting TPM boot-log evidence returns
+ten-second timeout also returns 503. Both collectors share the hardware gate;
+failure of either returns no partial evidence or SNP-only fallback.
+Cancellation/timeout retains the gate until collection finishes. Requesting binary boot-log evidence returns
 400 because this backend does not provide it.
 
 The shared epoch-key/session routes use the same AWS collector. Their presence
 does not establish an authenticated software measurement: the SNP launch report
-alone does not bind the running OS/app disk, PCRs or Caddy certificate. AWS boot
-measurement/TPM binding, Warden and SDK verification, proxy policy installation
+alone does not bind the running OS/app disk or Caddy certificate. The NitroTPM
+document authenticates PCR values, but the new boot/application/TLS profile
+still needs a fresh combined-device boot test and an approved SNP hardware
+association. Warden and SDK verification, proxy policy installation
 and attested TLS verification remain required integration work. The example's
 internal-CA bootstrap still needs the diagnostic trust procedure below.
 

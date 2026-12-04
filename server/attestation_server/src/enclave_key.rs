@@ -13,8 +13,8 @@
 //!   the token commits to it.
 //! - **`raw-report`:** `nonce` + `payload` are hashed by `report_data_binding` and
 //!   fed to Azure HCL `get_report_with_report_data`.
-//! - **`aws-snp`:** the AWS request binding goes directly into a VMPL0 SNP
-//!   report from `/dev/sev-guest`, without a TPM quote or Azure runtime data.
+//! - **`aws-snp`:** a VMPL0 report from `/dev/sev-guest` and an AWS-signed
+//!   NitroTPM document carry the request binding, without Azure runtime data.
 //!
 //! Warden verifies the Azure evidence shapes; AWS verification is separate
 //! integration work. The epoch key is bound by recomputing

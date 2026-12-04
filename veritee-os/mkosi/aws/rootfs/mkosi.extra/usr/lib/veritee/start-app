@@ -7,12 +7,13 @@ data_uuid=$(blkid -s PARTUUID -o value "$app")
 hash_uuid=$(blkid -s PARTUUID -o value "$hash_device")
 root_hash="${data_uuid//-/}${hash_uuid//-/}"
 [[ "$root_hash" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid application verity partition identities' >&2; exit 1; }
-# This verifies the packaged filesystem. It is not a TPM/PCR measurement or
-# an authenticated binding between the app and the raw SNP report.
+# Verify the filesystem before recording its root in the AWS PCR15 profile.
+# This does not certify a hardware association with the separate SNP report.
 veritysetup open "$app" app "$hash_device" "$root_hash"
 mkdir -p /mnt/app
 mount -o ro /dev/mapper/app /mnt/app
 printf '%s\n' "$root_hash" > /root/application_disk_root_hash
+/usr/local/bin/attestation_server measure-app-root
 /mnt/app/setup.d/main
 rm -rf /root/run.d
 cp -a /mnt/app/run.d /root/run.d

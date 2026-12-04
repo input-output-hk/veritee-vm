@@ -125,9 +125,63 @@ RUN cd attestation_server && \
     esac && \
     cargo build --release --locked --no-default-features --features "$cargo_feature"
 
-FROM attestation-server-toolchain AS aws-attestation-server
+# NitroTPM's official Rust collector needs TSS 4.x and Rust >= 1.92.
+# Keep its native toolchain separate from Azure's Jammy/TSS 3.2 profile.
+# ubuntu:noble-20251013, linux/amd64
+FROM ubuntu@sha256:4fdf0125919d24aec972544669dcd7d6a26a8ad7e6561c73d5549bd6db258ac2 AS aws-attestation-server-toolchain
+ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC DEBIAN_FRONTEND=noninteractive
+COPY veritee-os/bootstrap/ca-certificates_20250419_all.deb /tmp/ca-certificates.deb
+# Retain verified downloads if the frozen snapshot is temporarily unavailable.
+RUN --mount=type=cache,id=veritee-aws-apt-20251013,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=veritee-aws-apt-lists-20251013,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    echo 'ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184  /tmp/ca-certificates.deb' | sha256sum -c - && \
+    mkdir -p /tmp/ca-bootstrap && \
+    dpkg-deb -x /tmp/ca-certificates.deb /tmp/ca-bootstrap && \
+    find /tmp/ca-bootstrap/usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | \
+    sort -z | xargs -0 cat > /tmp/bootstrap-ca.crt && \
+    printf '%s\n' 'Acquire::https::CaInfo "/tmp/bootstrap-ca.crt";' > /etc/apt/apt.conf.d/00bootstrap-ca && \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
+    printf '%s\n' \
+    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z noble main' \
+    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z noble-updates main' \
+    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z noble-security main' \
+    > /etc/apt/sources.list && \
+    apt-get update --error-on=any -o Acquire::Retries=3 && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+    ca-certificates=20240203 curl=8.5.0-2ubuntu10.6 \
+    build-essential=12.10ubuntu1 pkg-config=1.8.1-2build1 \
+    libssl-dev=3.0.13-0ubuntu3.6 libtss2-dev=4.0.1-7.1ubuntu5.1 \
+    cmake=3.28.3-1build7 && \
+    rm -f /etc/apt/apt.conf.d/00bootstrap-ca /tmp/bootstrap-ca.crt /tmp/ca-certificates.deb && \
+    rm -rf /tmp/ca-bootstrap
+ARG RUSTUP_VERSION="1.28.1"
+ARG RUST_TOOLCHAIN="1.93.0"
+ARG RUSTUP_SHA256="a3339fb004c3d0bb9862ba0bce001861fe5cbde9c10d16591eb3f39ee6cd3e7f"
+RUN curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" && \
+    echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - && \
+    chmod +x /tmp/rustup-init && \
+    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" && \
+    rm /tmp/rustup-init
+ENV PATH="/root/.cargo/bin:${PATH}"
+WORKDIR /build
+
+FROM aws-attestation-server-toolchain AS aws-attestation-server
+COPY server/attestation_server attestation_server
+COPY server/akx akx
 RUN cd attestation_server && \
-    cargo build --release --locked --no-default-features --features aws-snp
+    cargo build --release --locked --no-default-features --features aws-snp && \
+    rm -rf target/release/deps target/release/build target/release/incremental \
+        target/release/.fingerprint /root/.cargo/registry
+
+FROM aws-attestation-server-toolchain AS aws-pcr-calculator
+# Official AWS calculator, including its published lockfile. In particular,
+# systemd-stub 252-257 also measures the embedded kernel in standard boot.
+ADD --checksum=sha256:6c53dff9d4d2062940b045d0400d4b332b74fec76c62746a6fa8090e10925ef3 https://static.crates.io/crates/nitro-tpm-pcr-compute/nitro-tpm-pcr-compute-1.2.0.crate /tmp/pcr-compute.crate
+WORKDIR /build/pcr-compute
+RUN tar --extract --gzip --file=/tmp/pcr-compute.crate --strip-components=1 && \
+    cargo build --release --locked && \
+    install -D -m 0755 target/release/nitro-tpm-pcr-compute /out/nitro-tpm-pcr-compute
 
 # Keep the gateway build independent from TPM/attestation dependencies.
 # This is ubuntu:jammy-20251013.
@@ -271,6 +325,7 @@ COPY veritee-os/mkosi/aws/rootfs /rootfs
 COPY veritee-os/mkosi/aws/initrd /initrd
 
 FROM mkosi-builder AS aws-snp-os-builder
+COPY --chmod=0755 --from=aws-pcr-calculator /out/nitro-tpm-pcr-compute /usr/local/bin/nitro-tpm-pcr-compute
 COPY --from=verified-docker-apt /workdir/docker-packages /src/project/docker-packages
 COPY --chmod=0755 --from=aws-snp-tool /out/snpguest /src/project/rootfs/mkosi.extra/usr/local/bin/snpguest
 COPY --from=aws-snp-tool /out/snpguest.LICENSE /src/project/rootfs/mkosi.extra/usr/share/doc/snpguest/LICENSE

@@ -56,14 +56,18 @@ def validate_image(directory, debug):
     directory = Path(directory).resolve()
     record = json.loads((directory / 'aws-build.json').read_text())
     if (record.get('provider') != 'aws' or record.get('purpose') != 'bare_attestation_prototype'
-            or record.get('debug') is not debug or record.get('attestation_mode') != 'raw-sev-snp'):
+            or record.get('debug') is not debug or record.get('attestation_mode') != 'raw-sev-snp'
+            or record.get('tpm_support') != 'v2.0'):
         raise ValueError('AWS image build record does not match the selected debug/attestation mode')
     descriptors = {item['name']: item for item in record['artifacts']}
-    for name in ('disk.raw', 'disk.manifest'):
+    for name in ('disk.raw', 'disk.manifest', 'boot.efi', 'aws-pcrs.json'):
         expected = descriptors[name]
         actual = os_release.file_descriptor(directory / name)
         if actual != expected:
             raise ValueError(f'AWS build artifact changed: {name}')
+    from .aws import boot_measurements
+    if record.get('boot_measurements') != boot_measurements(directory):
+        raise ValueError('AWS boot measurements do not match the retained calculator output')
     if any((directory / name).exists() for name in ('pcrs.json', 'policy.json', 'os-build.json')):
         raise ValueError('Azure policy or measurement files cannot be used for AWS deployment')
     return directory / 'disk.raw', record
@@ -219,6 +223,9 @@ def create(repository, *, image_dir, profile, region, expected_account, subnet_i
     if ('amd-sev-snp' not in spec['ProcessorInfo'].get('SupportedFeatures', [])
             or 'uefi' not in spec.get('SupportedBootModes', [])):
         raise ValueError('Instance type does not support SNP and UEFI')
+    if (spec.get('NitroTpmSupport') != 'supported'
+            or '2.0' not in spec.get('NitroTpmInfo', {}).get('SupportedVersions', [])):
+        raise ValueError('Instance type does not support NitroTPM 2.0')
     subnet = ec2.describe_subnets(SubnetIds=[subnet_id])['Subnets'][0]
     offerings = ec2.describe_instance_type_offerings(LocationType='availability-zone', Filters=[
         {'Name': 'instance-type', 'Values': [instance_type]},
@@ -253,13 +260,14 @@ def create(repository, *, image_dir, profile, region, expected_account, subnet_i
              'subnet_id': subnet_id, 'instance_type': instance_type,
              'image_dir': str(disk.parent), 'raw_sha256': raw_digest,
              'debug': debug, 'ssh_source_cidr': ssh_cidr,
+             'tpm_support': 'v2.0',
              'kms_key_arn': key_arn,
              'phase': 'preflight-passed', 'created_at': datetime.now(timezone.utc).isoformat()}
     if resume:
         if not deployment_id:
             raise ValueError('Resuming requires the original --deployment-id')
         saved = json.loads(path.read_text())
-        for field in ('account', 'region', 'subnet_id', 'instance_type', 'raw_sha256', 'debug', 'ssh_source_cidr'):
+        for field in ('account', 'region', 'subnet_id', 'instance_type', 'raw_sha256', 'debug', 'ssh_source_cidr', 'tpm_support'):
             if saved.get(field) != state[field]:
                 raise ValueError('Resume inputs differ from the saved deployment: ' + field)
         if not saved.get('snapshot_id') or saved.get('phase') == 'deleted':
@@ -291,7 +299,7 @@ def create(repository, *, image_dir, profile, region, expected_account, subnet_i
         else:
             snapshot = upload_snapshot(ebs, ec2, disk, name=name, tags=tags, save=save, kms_key_arn=key_arn)
         ami = state.get('image_id') or ec2.register_image(Name=name, Architecture='x86_64', VirtualizationType='hvm',
-            BootMode='uefi', EnaSupport=True, ImdsSupport='v2.0', RootDeviceName='/dev/sda1',
+            BootMode='uefi', TpmSupport='v2.0', EnaSupport=True, ImdsSupport='v2.0', RootDeviceName='/dev/sda1',
             BlockDeviceMappings=[{'DeviceName': '/dev/sda1', 'Ebs': {'SnapshotId': snapshot,
                 'VolumeType': 'gp3', 'VolumeSize': max(8, math.ceil(disk.stat().st_size / 2**30)),
                 'DeleteOnTermination': True}}],

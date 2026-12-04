@@ -214,10 +214,22 @@ class AwsOsProfileTests(unittest.TestCase):
                 self.assertEqual('openssh-server' in config, debug)
                 self.assertEqual('enable ssh.service' in hook, debug)
                 self.assertEqual('mask ssh.service ssh.socket' in hook, not debug)
+                cloud_init = 'cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service'
+                self.assertEqual('enable ' + cloud_init in hook, debug)
+                self.assertEqual('mask ' + cloud_init in hook, not debug)
                 self.assertEqual('console=ttyS0' in active_setting(config, 'KernelCommandLine'), debug)
                 self.assertNotIn('RootPassword=root', config)
                 self.assertNotIn('tpm2-tools', config)
                 self.assertNotIn('/dev/tpm', config + hook)
+
+    def test_aws_reserves_pcr15_in_both_boot_phases(self):
+        common = REPO_ROOT / 'veritee-os/mkosi/aws/common/mkosi.extra/etc/systemd/system'
+        for unit in ('systemd-pcrmachine.service', 'systemd-pcrfs-root.service',
+                     'systemd-pcrfs@.service'):
+            self.assertEqual((common / unit).readlink().as_posix(), '/dev/null')
+        dockerfile = (REPO_ROOT / 'build/Dockerfile').read_text()
+        self.assertIn('COPY veritee-os/mkosi/aws/common /rootfs', dockerfile)
+        self.assertIn('COPY veritee-os/mkosi/aws/common /initrd', dockerfile)
 
 
 if __name__ == "__main__":

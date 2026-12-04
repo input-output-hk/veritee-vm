@@ -1,13 +1,15 @@
-//! Direct SNP evidence from the EC2 guest driver, without Azure HCL or a TPM.
+//! Direct SNP evidence and an AWS-signed NitroTPM document from local devices.
 //!
 //! This is an evidence collector, not an OS/app verifier. In particular, hashing
 //! guest-supplied disk roots or TLS keys into report_data would not establish
-//! that a trusted boot path measured them. That binding needs its own AWS profile.
+//! that a trusted boot path measured them. The service binding uses PCR15;
+//! hardware co-residence of the separate evidence sources remains unproven.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context};
+use attestation_server::aws_measurements::ServiceBinding;
 use axum::extract::{Query, State};
 use axum::Json;
 use serde::Serialize;
@@ -19,13 +21,13 @@ use tokio::sync::Semaphore;
 use crate::aws_snp::{MAX_CERTIFICATES, MAX_CERTIFICATE_BYTES, REPORT_BYTES};
 use crate::{validate_attestation_inputs, AttestationRequest, ClientPayload, ServerError};
 
-const BINDING_DOMAIN: &[u8] = b"veritee-aws-snp-http-v1\0";
+const BINDING_DOMAIN: &[u8] = b"veritee-aws-snp-http-v2\0";
 const MAX_NONCE_BYTES: usize = 256;
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// AWS has no Azure runtime-data wrapper or authenticated TPM quote yet. A
-/// distinct mode prevents consumers from treating missing PCRs as Azure evidence.
+/// A separate mode keeps AWS's signed PCR document distinct from Azure's
+/// AK-certified TPM quote. Neither is interchangeable with the other.
 #[derive(Debug, Serialize)]
 pub(crate) struct ResponseStruct {
     version: &'static str,
@@ -35,10 +37,14 @@ pub(crate) struct ResponseStruct {
 #[derive(Debug, Serialize)]
 #[serde(tag = "mode", content = "evidence", rename_all = "snake_case")]
 enum AttestationEvidence {
-    AwsSevSnp {
+    AwsSevSnpNitroTpm {
         #[serde(with = "crate::base64")]
         report: Vec<u8>,
         certificates: Vec<Certificate>,
+        #[serde(with = "crate::base64")]
+        nitrotpm_document: Vec<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        service_binding: Option<ServiceBinding>,
         request: ClientPayload,
     },
 }
@@ -62,6 +68,8 @@ struct Certificate {
 struct RawReport {
     report: Vec<u8>,
     certificates: Vec<CertTableEntry>,
+    nitrotpm_document: Vec<u8>,
+    service_binding: Option<ServiceBinding>,
 }
 
 trait ReportSource: Send + Sync {
@@ -72,10 +80,16 @@ struct GuestDevice;
 
 impl ReportSource for GuestDevice {
     fn collect(&self, report_data: [u8; 64]) -> anyhow::Result<RawReport> {
-        let (report, certificates) = crate::aws_snp::collect_report(report_data)?;
+        let service_binding = crate::aws_guest::current()?;
+        let nitrotpm_document = attestation_server::nitro_tpm::collect(&report_data)?;
+        let bound_data =
+            attestation_server::nitro_tpm::snp_report_data(&report_data, &nitrotpm_document);
+        let (report, certificates) = crate::aws_snp::collect_report(bound_data)?;
         Ok(RawReport {
             report,
             certificates,
+            nitrotpm_document,
+            service_binding,
         })
     }
 }
@@ -123,9 +137,9 @@ fn request_inputs(
     Ok(ClientPayload { nonce, payload })
 }
 
-/// The v1 preimage is the domain label followed by UTF-8 JSON with fields in
-/// this order: nonce, then payload when present. SHA-512 fills all 64 bytes.
-/// A verifier recomputes it from its own challenge, not the echoed request.
+/// Keep the v2 client-challenge encoding: domain label, then UTF-8 JSON with
+/// nonce followed by payload when present. Evidence v3 changes the association:
+/// Nitro signs first, then SNP binds the challenge and exact document SHA-256.
 fn report_data(request: &ClientPayload) -> [u8; 64] {
     let mut hash = ring::digest::Context::new(&ring::digest::SHA512);
     hash.update(BINDING_DOMAIN);
@@ -139,7 +153,7 @@ fn report_data(request: &ClientPayload) -> [u8; 64] {
 impl Collector {
     async fn attest(&self, request: ClientPayload) -> Result<ResponseStruct, ServerError> {
         let permit = self.gate.clone().try_acquire_owned().map_err(|_| {
-            ServerError::ServiceUnavailable("SNP collector is busy; retry later".into())
+            ServerError::ServiceUnavailable("AWS attestation collector is busy; retry later".into())
         })?;
         let source = self.source.clone();
         let expected = report_data(&request);
@@ -153,9 +167,9 @@ impl Collector {
         match tokio::time::timeout(REPORT_TIMEOUT, task).await {
             Ok(Ok(Ok(response))) => Ok(response),
             result => {
-                log::error!("AWS SNP collection failed: {result:?}");
+                log::error!("AWS attestation collection failed: {result:?}");
                 Err(ServerError::ServiceUnavailable(
-                    "could not collect fresh AWS SNP evidence".into(),
+                    "could not collect fresh AWS SNP and NitroTPM evidence".into(),
                 ))
             }
         }
@@ -170,11 +184,16 @@ fn assemble(
     if raw.report.len() != REPORT_BYTES {
         bail!("unexpected SNP report length");
     }
+    if raw.nitrotpm_document.is_empty() || raw.nitrotpm_document.len() > 64 * 1024 {
+        bail!("missing or oversized NitroTPM document");
+    }
     let report = AttestationReport::from_bytes(&raw.report).context("parse SNP report")?;
     if !matches!(report.version, 2 | 3 | 5) {
         bail!("unsupported SNP report version");
     }
-    if report.report_data != *expected || report.vmpl != 0 || report.sig_algo != 1 {
+    let bound_data =
+        attestation_server::nitro_tpm::snp_report_data(expected, &raw.nitrotpm_document);
+    if report.report_data != bound_data || report.vmpl != 0 || report.sig_algo != 1 {
         bail!("SNP report does not match the request, VMPL or signing algorithm");
     }
     let leaf = match report.key_info.signing_key() {
@@ -209,12 +228,16 @@ fn assemble(
         bail!("certificate table lacks the report's endorsement certificate");
     }
     // Certificate bytes are untrusted evidence. The client must validate the
-    // report signature/TCB and chain to independently configured AMD roots.
+    // SNP signature/TCB and chain to independently configured AMD roots, and
+    // verify the NitroTPM document against the pinned AWS root and its own
+    // challenge. The cross-reference does not alone prove hardware co-residence.
     Ok(ResponseStruct {
-        version: "1",
-        attestation: AttestationEvidence::AwsSevSnp {
+        version: "3",
+        attestation: AttestationEvidence::AwsSevSnpNitroTpm {
             report: raw.report,
             certificates,
+            nitrotpm_document: raw.nitrotpm_document,
+            service_binding: raw.service_binding,
             request,
         },
     })
@@ -226,7 +249,7 @@ pub(crate) async fn get_attestation(
 ) -> Result<Json<ResponseStruct>, ServerError> {
     if request.binary_bios_measurements.unwrap_or(false) {
         return Err(ServerError::BadRequest(
-            "AWS SNP-only mode does not provide authenticated TPM boot evidence".into(),
+            "binary boot event logs are not available in this AWS profile".into(),
         ));
     }
     let request = request_inputs(request.nonce, request.payload)?;
@@ -257,7 +280,7 @@ mod tests {
     fn raw(data: [u8; 64]) -> RawReport {
         let report = AttestationReport {
             version: 2,
-            report_data: data,
+            report_data: attestation_server::nitro_tpm::snp_report_data(&data, &[4, 5, 6]),
             sig_algo: 1,
             chip_id: [1; 64],
             ..Default::default()
@@ -269,6 +292,8 @@ mod tests {
                 cert_type: CertType::VCEK,
                 data: vec![1, 2, 3],
             }],
+            nitrotpm_document: vec![4, 5, 6],
+            service_binding: None,
         }
     }
 
@@ -308,7 +333,9 @@ mod tests {
     fn binding_covers_nonce_and_payload_and_preserves_absence() {
         let value = request("nonce", Some("payload"));
         let binding = report_data(&value);
-        assert_eq!(BASE64_STANDARD.encode(binding), "J7hEOictP9zs6137/5zMQwgbURtw9WtjIxwzY5AJDP4ypoWs1d4DHdTItMBoc4MBi54AGQM0PenXAp5bfvu+9Q==");
+        assert_eq!(BASE64_STANDARD.encode(binding), "2KoHyeLXK1GOQSFkcY9XOEFgTLhy8/Ts5TnNfGc+ZhUPoOguV6V8chF1bMpLGBz20oCqQ/Jr7UDrt64T48+m/A==");
+        // Independent Python hashlib/json vector covers UTF-8 and escaping.
+        assert_eq!(BASE64_STANDARD.encode(report_data(&request("nonce-π", Some("payload-☃\n\"")))), "k74gFz4MB8D07Px2yFBmIwENwpJX+tCyO+zC1WIjW0OqbRGMhI82uuCGGO8SWjq44zoGjVa2yXJq11ZSpGACBQ==");
         assert_ne!(binding, report_data(&request("other", Some("payload"))));
         assert_ne!(binding, report_data(&request("nonce", Some("other"))));
         assert_ne!(binding, report_data(&request("nonce", None)));
@@ -333,7 +360,15 @@ mod tests {
         assert!(assemble(evidence, value.clone(), &data).is_err());
         let mut evidence = raw(data);
         evidence.report.pop();
-        assert!(assemble(evidence, value, &data).is_err());
+        assert!(assemble(evidence, value.clone(), &data).is_err());
+        for document in [vec![], vec![0; 64 * 1024 + 1]] {
+            let mut evidence = raw(data);
+            evidence.nitrotpm_document = document;
+            assert!(assemble(evidence, value.clone(), &data).is_err());
+        }
+        let mut evidence = raw(data);
+        evidence.nitrotpm_document[0] ^= 1;
+        assert!(assemble(evidence, value.clone(), &data).is_err());
     }
 
     #[test]
@@ -344,7 +379,12 @@ mod tests {
         evidence.report[0x48..0x4c].copy_from_slice(&4_u32.to_le_bytes());
         evidence.certificates[0].cert_type = CertType::VLEK;
         let response = serde_json::to_value(assemble(evidence, value, &data).unwrap()).unwrap();
-        assert_eq!(response["attestation"]["mode"], "aws_sev_snp");
+        assert_eq!(response["version"], "3");
+        assert_eq!(response["attestation"]["mode"], "aws_sev_snp_nitro_tpm");
+        assert_eq!(
+            response["attestation"]["evidence"]["nitrotpm_document"],
+            "BAUG"
+        );
         assert_eq!(
             response["attestation"]["evidence"]["certificates"][0]["kind"],
             "vlek"
@@ -370,7 +410,10 @@ mod tests {
             version: 5,
             sig_algo: 1,
             key_info: 4_u32.into(),
-            report_data: data,
+            report_data: attestation_server::nitro_tpm::snp_report_data(
+                &data,
+                &evidence.nitrotpm_document,
+            ),
             cpuid_fam_id: Some(0x19),
             cpuid_mod_id: Some(1),
             cpuid_step: Some(1),
@@ -437,7 +480,16 @@ mod tests {
                 AttestationReport::from_bytes(&BASE64_STANDARD.decode(encoded).unwrap()).unwrap();
             assert_eq!(
                 report.report_data,
-                report_data(&request(nonce, Some("body")))
+                attestation_server::nitro_tpm::snp_report_data(
+                    &report_data(&request(nonce, Some("body"))),
+                    &BASE64_STANDARD
+                        .decode(
+                            json["attestation"]["evidence"]["nitrotpm_document"]
+                                .as_str()
+                                .unwrap()
+                        )
+                        .unwrap()
+                )
             );
         }
         assert_eq!(source.0.lock().unwrap().len(), 2);

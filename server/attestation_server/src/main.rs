@@ -13,6 +13,8 @@ compile_error!("AWS SNP collection requires a client nonce, including in debug i
 extern crate base64 as b64;
 
 #[cfg(feature = "aws-snp")]
+mod aws_guest;
+#[cfg(feature = "aws-snp")]
 mod aws_snp;
 mod base64;
 mod enclave_key;
@@ -235,6 +237,18 @@ mod attestation_input_tests {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
+
+    #[cfg(feature = "aws-snp")]
+    {
+        if std::env::args().nth(1).as_deref() == Some("measure-app-root") {
+            anyhow::ensure!(
+                std::env::args().len() == 2,
+                "measure-app-root takes no caller-selected paths or hashes"
+            );
+            return aws_guest::measure_app();
+        }
+        aws_guest::initialize().await?;
+    }
 
     // Epoch key-gen at process start (systemd starts us after network /
     // measured-setup). The persisted counter in AKX_EPOCH_FILE increments once
