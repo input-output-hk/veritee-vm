@@ -33,9 +33,8 @@ worktree pointer) and generated `run.d/certs/` files are excluded consistently
 from staging, validation and input snapshots. Other source files remain subject
 to Warden's existing submitted-file/rebuild boundary.
 
-Using the CLI without a Veritee checkout is not supported. Direct Earthly
-invocations still require an app path inside their build context; use the CLI
-for an external app folder.
+Using the CLI without a Veritee checkout is not supported. The CLI stages
+external app folders into each build's private workspace before invoking Docker.
 
 In `run.d/Caddyfile.template`, replace the attestation and API hostnames.
 Set the application's container port once, in the Compose `caddy` service.

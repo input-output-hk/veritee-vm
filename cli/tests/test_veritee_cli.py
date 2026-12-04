@@ -89,6 +89,13 @@ class CliRenameTests(unittest.TestCase):
                 self.assertEqual(measurements.call_args.args[0], Path.cwd() / "local-base-os/disk.raw")
                 self.assertEqual(measurements.call_args.args[2], "azure-snp")
 
+    def test_base_build_requires_explicit_target_before_any_build(self):
+        with mock.patch.object(cli, 'run_native_build') as build:
+            result = CliRunner().invoke(cli.app, ['build-base-os-image'])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn('--azuresnp', unstyle(str(result.exception) + result.output))
+        build.assert_not_called()
+
     def test_native_build_recipes_keep_azure_and_app_support(self):
         text = (REPOSITORY / "build/Dockerfile").read_text()
         self.assertIn("AS azure-snp-os-builder", text)

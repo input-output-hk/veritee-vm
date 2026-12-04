@@ -1,4 +1,5 @@
 import configparser
+import os
 import subprocess
 import tempfile
 import unittest
@@ -143,6 +144,57 @@ class DebugOsProfileTests(unittest.TestCase):
 
 
 class AwsOsProfileTests(unittest.TestCase):
+    def test_release_disables_cloud_user_data_and_debug_user_provisioning(self):
+        template = (REPO_ROOT / 'veritee-os/mkosi/aws/rootfs/mkosi.extra'
+                    '/etc/cloud/cloud.cfg.d/90-veritee-aws.cfg.j2')
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                profile = load_profile('config-aws.debug.yaml' if debug else 'config-aws.yaml')
+                config = yaml.safe_load(render_profile(template, profile))
+                self.assertEqual(config['datasource_list'], ['Ec2'])
+                self.assertTrue(config['disable_root'])
+                self.assertFalse(config['ssh_pwauth'])
+                if debug:
+                    self.assertEqual(config['users'][0]['name'], 'ubuntu')
+                    self.assertTrue(config['users'][0]['lock_passwd'])
+                    self.assertEqual(config['users'][0]['sudo'], ['ALL=(ALL) NOPASSWD:ALL'])
+                else:
+                    self.assertFalse(config['allow_userdata'])
+                    self.assertEqual(config['users'], [])
+
+    def test_postinst_masks_release_provisioning_units_but_keeps_debug_access(self):
+        units = {'cloud-init-local.service', 'cloud-init.service',
+                 'cloud-config.service', 'cloud-final.service'}
+        for debug in (False, True):
+            with self.subTest(debug=debug), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                root = work / 'root'
+                profile = load_profile('config-aws.debug.yaml' if debug else 'config-aws.yaml')
+                for name in ('boot', 'etc/modprobe.d', 'var/lib/dbus',
+                             'usr/lib/systemd/system-generators',
+                             'usr/lib/modules/' + profile['kernel_version']):
+                    (root / name).mkdir(parents=True, exist_ok=True)
+                (root / 'boot' / ('config-' + profile['kernel_version'])).write_text(
+                    'CONFIG_SEV_GUEST=m\nCONFIG_AMD_MEM_ENCRYPT=y\n'
+                    'CONFIG_DM_VERITY=m\nCONFIG_SQUASHFS=m\nCONFIG_OVERLAY_FS=m\n')
+                (root / 'usr/lib/systemd/system-generators/systemd-gpt-auto-generator').touch()
+                (root / 'usr/lib/modules' / profile['kernel_version'] / 'modules.builtin').write_text('fixture')
+                (work / 'blacklist.conf').touch()
+                (work / 'systemctl').write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$UNIT_LOG"\n')
+                (work / 'systemctl').chmod(0o755)
+                log = work / 'units.log'
+                result = subprocess.run(['bash'], input=render_profile(ROOTFS / 'mkosi.postinst.j2', profile),
+                    cwd=work, env={**os.environ, 'BUILDROOT': str(root), 'UNIT_LOG': str(log),
+                                   'PATH': str(work) + ':' + os.environ['PATH']},
+                    text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actions = [line.split()[1:] for line in log.read_text().splitlines()]
+                for unit in units:
+                    self.assertTrue(any(action[0] == ('enable' if debug else 'mask')
+                                        and unit in action[1:] for action in actions), unit)
+                    self.assertFalse(any(action[0] == ('mask' if debug else 'enable')
+                                         and unit in action[1:] for action in actions), unit)
+
     def test_every_requested_aws_package_has_an_exact_version_in_the_snapshot_lock(self):
         lock = REPO_ROOT / 'veritee-os/mkosi/aws/common/mkosi.pkgmngr/etc/apt/preferences.d/10-veritee-aws.pref'
         versions = {}

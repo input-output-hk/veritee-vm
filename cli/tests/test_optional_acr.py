@@ -24,6 +24,14 @@ class OptionalAcrTests(unittest.TestCase):
                              ('inputregistry.azurecr.io', 'private-token'))
             token.assert_called_once_with('inputregistry')
 
+    def test_unavailable_acr_credentials_fall_back_to_anonymous(self):
+        for error in (cli.DeployerException("not authorized"), FileNotFoundError("az")):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(cli, 'get_acr_access_token', side_effect=error), \
+                    self.assertLogs(cli.log, level='WARNING') as logs:
+                self.assertEqual(cli.application_image_pull_auth('publicregistry.azurecr.io/app:1'), ('', ''))
+            self.assertIn('anonymous pull', logs.output[0])
+
     def test_push_requires_configuration_before_os_lookup(self):
         with mock.patch.dict(os.environ, {}, clear=True), \
                 mock.patch.object(cli, 'load_app_source_metadata', return_value={'name': 'test'}), \

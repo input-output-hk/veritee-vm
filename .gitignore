@@ -9,6 +9,7 @@ ubuntu-snp-azure/
 .tpm
 *Zone.Identifier
 .temenos-dapp-push-*
+**/.veritee-build-*
 .temenos/
 .veritee-build-package-cache/
 local-azure-snp*

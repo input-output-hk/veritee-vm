@@ -19,6 +19,8 @@ from . import os_release, ssh_keys
 
 BLOCK_SIZE = 524288
 OWNER_TAG = 'veritee_deployment_id'
+OWNERSHIP_TAG = 'veritee_deployment_token'
+RAW_DIGEST_TAG = 'veritee_raw_sha256'
 SUPPORTED_REGIONS = ('eu-west-1', 'us-east-2')
 
 
@@ -183,14 +185,88 @@ def verify_snapshot(ebs, snapshot, blocks, save):
     save(snapshot_readback_verified=True)
 
 
-def tags_for(name, digest):
-    return [{'Key': OWNER_TAG, 'Value': name}, {'Key': 'Name', 'Value': name},
-            {'Key': 'veritee_raw_sha256', 'Value': digest}]
+def tags_for(name, digest, ownership_token=None):
+    tags = [{'Key': OWNER_TAG, 'Value': name}, {'Key': 'Name', 'Value': name},
+            {'Key': RAW_DIGEST_TAG, 'Value': digest}]
+    if ownership_token is not None:
+        tags.append({'Key': OWNERSHIP_TAG, 'Value': ownership_token})
+    return tags
 
 
-def require_owner(resource, deployment_id):
-    if {item['Key']: item['Value'] for item in resource.get('Tags', [])}.get(OWNER_TAG) != deployment_id:
+def require_owner(resource, deployment_id, *, ownership_token=None, raw_digest=None):
+    tags = {item['Key']: item['Value'] for item in resource.get('Tags', [])}
+    expected = {OWNER_TAG: deployment_id}
+    if ownership_token is not None:
+        expected.update({OWNERSHIP_TAG: ownership_token, RAW_DIGEST_TAG: raw_digest})
+    if any(tags.get(key) != value for key, value in expected.items()):
         raise ValueError('Resource ownership does not match the deployment inventory')
+
+
+def cleanup_resources(ec2, state):
+    """Find tagged creations even if the process died before saving their IDs."""
+    from botocore.exceptions import ClientError
+    resources = {}
+    token = state.get('ownership_token')
+    if token is not None and not re.fullmatch(r'[0-9a-f]{32}', token):
+        raise ValueError('Invalid ownership token in the deployment inventory')
+    filters = [{'Name': 'tag:' + tag, 'Values': [value]} for tag, value in (
+        (OWNER_TAG, state['deployment_id']), (OWNERSHIP_TAG, token),
+        (RAW_DIGEST_TAG, state.get('raw_sha256')))]
+    # Operation, result key, resource ID key, saved ID key and exact absent error.
+    descriptions = (
+        ('describe_instances', 'Reservations', 'InstanceId', 'instance_id', 'InvalidInstanceID.NotFound'),
+        ('describe_images', 'Images', 'ImageId', 'image_id', 'InvalidAMIID.NotFound'),
+        ('describe_snapshots', 'Snapshots', 'SnapshotId', 'snapshot_id', 'InvalidSnapshot.NotFound'),
+        ('describe_security_groups', 'SecurityGroups', 'GroupId', 'security_group_id', 'InvalidGroup.NotFound'),
+    )
+    for operation, result_key, id_key, saved_key, absent in descriptions:
+        # Images/snapshots can be shared across accounts; only ours are eligible.
+        owners = {'Owners': ['self']} if result_key == 'Images' else (
+                 {'OwnerIds': ['self']} if result_key == 'Snapshots' else {})
+        found = {}
+
+        def retain(page):
+            items = page[result_key]
+            if result_key == 'Reservations':
+                items = [instance for reservation in items for instance in reservation['Instances']]
+            for resource in items:
+                require_owner(resource, state['deployment_id'], ownership_token=token,
+                              raw_digest=state.get('raw_sha256'))
+                found[resource[id_key]] = resource
+
+        # Older inventories did not create an ownership token. Their saved IDs
+        # remain usable, but an ID tag alone must never authorize an orphan sweep.
+        if token is not None:
+            for page in ec2.get_paginator(operation).paginate(Filters=filters, **owners):
+                retain(page)
+        saved = set(state.get('cleanup_resources', {}).get(operation, []))
+        if state.get(saved_key):
+            saved.add(state[saved_key])
+        for resource_id in sorted(saved - found.keys()):
+            try:
+                retain(getattr(ec2, operation)(**{id_key + 's': [resource_id]}, **owners))
+            except ClientError as error:
+                # EC2 exposes these per-operation error codes through ClientError.
+                if error.response['Error']['Code'] != absent:
+                    raise
+        resources[operation] = found
+    return resources
+
+
+def cleanup_call(ec2, operation, *, absent, retry=(), **parameters):
+    """Treat only the exact missing-resource error as a successful retry."""
+    from botocore.exceptions import ClientError
+    for attempt in range(10):
+        try:
+            getattr(ec2, operation)(**parameters)
+            return True
+        except ClientError as error:
+            code = error.response['Error']['Code']
+            if code == absent:
+                return False
+            if code not in retry or attempt == 9:
+                raise
+            time.sleep(2)
 
 
 def debug_user_data(keys):
@@ -254,11 +330,11 @@ def create(repository, *, image_dir, profile, region, expected_account, subnet_i
         directory.mkdir(parents=True, mode=0o700, exist_ok=False)
     path = directory / 'inventory.json'
     raw_digest = next(item['sha256'] for item in record['artifacts'] if item['name'] == 'disk.raw')
-    tags = tags_for(name, raw_digest)
     state = {'version': 1, 'provider': 'aws', 'deployment_id': name,
              'account': expected_account, 'profile': profile, 'region': region,
              'subnet_id': subnet_id, 'instance_type': instance_type,
              'image_dir': str(disk.parent), 'raw_sha256': raw_digest,
+             'ownership_token': None if resume else uuid.uuid4().hex,
              'debug': debug, 'ssh_source_cidr': ssh_cidr,
              'tpm_support': 'v2.0',
              'kms_key_arn': key_arn,
@@ -273,17 +349,19 @@ def create(repository, *, image_dir, profile, region, expected_account, subnet_i
         if not saved.get('snapshot_id') or saved.get('phase') == 'deleted':
             raise ValueError('Resume requires a completed upload')
         snapshot = ec2.describe_snapshots(SnapshotIds=[saved['snapshot_id']])['Snapshots'][0]
-        require_owner(snapshot, name)
+        ownership = {'ownership_token': saved.get('ownership_token'), 'raw_digest': raw_digest}
+        require_owner(snapshot, name, **ownership)
         if snapshot['State'] != 'completed':
             raise ValueError('The saved snapshot upload is not complete')
         if saved.get('image_id'):
-            require_owner(ec2.describe_images(ImageIds=[saved['image_id']])['Images'][0], name)
+            require_owner(ec2.describe_images(ImageIds=[saved['image_id']])['Images'][0], name, **ownership)
         if saved.get('security_group_id'):
-            require_owner(ec2.describe_security_groups(GroupIds=[saved['security_group_id']])['SecurityGroups'][0], name)
+            require_owner(ec2.describe_security_groups(GroupIds=[saved['security_group_id']])['SecurityGroups'][0], name, **ownership)
         if saved.get('instance_id'):
             raise ValueError('This deployment already has a VM; use a new deployment ID for changes')
         state = saved
         state.pop('error_type', None)
+    tags = tags_for(name, raw_digest, state.get('ownership_token'))
 
     def save(**updates):
         write_state(path, state, **updates)
@@ -357,29 +435,29 @@ def destroy(repository, *, deployment_id, profile, expected_account):
     if client(sdk, 'sts').get_caller_identity()['Account'] != expected_account:
         raise ValueError('AWS credentials target a different account')
     ec2 = client(sdk, 'ec2')
-    # Validate every saved resource before the first destructive call.
-    resources = {}
-    if state.get('instance_id'):
-        resources['instance'] = ec2.describe_instances(InstanceIds=[state['instance_id']])['Reservations'][0]['Instances'][0]
-    if state.get('image_id'):
-        images = ec2.describe_images(ImageIds=[state['image_id']])['Images']
-        if images:
-            resources['image'] = images[0]
-    if state.get('snapshot_id'):
-        resources['snapshot'] = ec2.describe_snapshots(SnapshotIds=[state['snapshot_id']])['Snapshots'][0]
-    if state.get('security_group_id'):
-        resources['group'] = ec2.describe_security_groups(GroupIds=[state['security_group_id']])['SecurityGroups'][0]
-    for resource in resources.values():
-        require_owner(resource, deployment_id)
-    if 'instance' in resources and resources['instance']['State']['Name'] != 'terminated':
-        ec2.terminate_instances(InstanceIds=[state['instance_id']])
-        ec2.get_waiter('instance_terminated').wait(InstanceIds=[state['instance_id']],
-                                  WaiterConfig={'Delay': 5, 'MaxAttempts': 120})
-    if 'image' in resources:
-        ec2.deregister_image(ImageId=state['image_id'])
-    if 'snapshot' in resources:
-        ec2.delete_snapshot(SnapshotId=state['snapshot_id'])
-    if 'group' in resources:
-        ec2.delete_security_group(GroupId=state['security_group_id'])
+    from botocore.exceptions import BotoCoreError, ClientError
+    try:
+        # Authenticate all discovered/saved resources before the first deletion.
+        resources = cleanup_resources(ec2, state)
+        write_state(path, state, phase='deleting', cleanup_resources={
+            operation: sorted(found) for operation, found in resources.items()})
+        for instance_id, instance in resources['describe_instances'].items():
+            if instance['State']['Name'] != 'terminated':
+                terminated = cleanup_call(ec2, 'terminate_instances',
+                    InstanceIds=[instance_id], absent='InvalidInstanceID.NotFound')
+                if terminated:
+                    ec2.get_waiter('instance_terminated').wait(InstanceIds=[instance_id],
+                        WaiterConfig={'Delay': 5, 'MaxAttempts': 120})
+        for image_id in resources['describe_images']:
+            cleanup_call(ec2, 'deregister_image', ImageId=image_id, absent='InvalidAMIID.NotFound')
+        for snapshot_id in resources['describe_snapshots']:
+            cleanup_call(ec2, 'delete_snapshot', SnapshotId=snapshot_id,
+                absent='InvalidSnapshot.NotFound', retry=('InvalidSnapshot.InUse',))
+        for group_id in resources['describe_security_groups']:
+            cleanup_call(ec2, 'delete_security_group', GroupId=group_id,
+                absent='InvalidGroup.NotFound', retry=('DependencyViolation',))
+    except (ClientError, BotoCoreError) as error:
+        write_state(path, state, phase='cleanup-failed', error_type=type(error).__name__)
+        raise ValueError(f'AWS cleanup incomplete; retry the same deployment: {error}') from error
     write_state(path, state, phase='deleted')
     return state

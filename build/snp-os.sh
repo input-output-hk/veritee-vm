@@ -2,8 +2,8 @@
 set -euo pipefail
 trap 'chown -R --no-dereference "$OUTPUT_UID:$OUTPUT_GID" /workdir' EXIT
 
-# The CLI selects a provider profile. Build in the container's
-# disposable filesystem; only completed artifacts are copied to /workdir/out.
+# The CLI selects a provider profile. /workdir is this build's private
+# workspace; completed artifacts are exported through /workdir/out.
 case "$OS_CONFIG" in config-azure.yaml|config-azure.debug.yaml|config-aws.yaml|config-aws.debug.yaml) ;; *) exit 2 ;; esac
 case "$ATTESTATION_MODE" in maa|raw-sev-snp) ;; *) exit 2 ;; esac
 case "$ALLOW_UNBOUND_ATTESTATION" in true|false) ;; *) exit 2 ;; esac

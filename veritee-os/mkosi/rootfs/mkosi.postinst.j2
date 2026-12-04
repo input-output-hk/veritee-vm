@@ -29,8 +29,8 @@ systemctl --root="$BUILDROOT" enable systemd-timesyncd.service apparmor.service
 systemctl --root="$BUILDROOT" enable ssh.service
 systemctl --root="$BUILDROOT" enable cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service
 {% else %}
+# Launch-time user-data must not execute outside the measured release inputs.
 systemctl --root="$BUILDROOT" mask ssh.service ssh.socket
-# Unmeasured EC2 user data must not start root commands in an attested release.
 systemctl --root="$BUILDROOT" mask cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service
 {% endif %}
 systemctl --root="$BUILDROOT" enable docker.service containerd.service veritee-persist.service veritee-app.service

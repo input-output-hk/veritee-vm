@@ -72,11 +72,12 @@ for development and isolated-path testing.
 The Warden metadata requests a 32 GiB persistent partition. Startup binds
 BuildKit's `buildx_buildkit_veritee-build0_state` volume to
 `/mnt/persist/temenos-warden/buildkit-cache`; without that binding Docker stores
-the cache under the guest's RAM-backed `/var/lib/docker`. The cache is
-disposable build working state and is never a source of trusted measurements.
-The CLI removes each build's temporary image and container after completion.
-BuildKit retains its reusable input cache in the bound state volume. The matching
-Warden runtime must use the Docker build recipe rather than Earthly cleanup.
+the cache under the guest's RAM-backed `/var/lib/docker`. Every builder-image
+build passes `--no-cache`, so Dockerfile steps run again instead of reusing
+cached instruction results. This does not authenticate the persisted BuildKit
+state itself. The CLI removes each build's temporary image and container after
+completion. The matching Warden runtime uses the Docker build recipe rather
+than Earthly cleanup.
 
 Package with:
 

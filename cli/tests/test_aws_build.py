@@ -29,6 +29,45 @@ class AwsBuildTests(unittest.TestCase):
             link.symlink_to('/different-target')
             self.assertNotEqual(aws._inputs(repo)[name], original)
 
+    def test_aws_projects_require_an_explicit_provider(self):
+        source = ROOT / 'examples/aws-proof-server'
+        metadata = json.loads((source / 'metadata.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            for provider in (None, '', 'azure'):
+                candidate = {**metadata, 'provider': provider}
+                if provider is None:
+                    candidate.pop('provider')
+                (project / 'metadata.json').write_text(json.dumps(candidate))
+                with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, 'explicit.*provider'):
+                    aws.validate_project(project)
+
+    def test_deployment_default_image_comes_from_repository_not_current_directory(self):
+        from veritee import aws_deploy, ssh_keys
+        for debug in (False, True):
+            with self.subTest(debug=debug), CliRunner().isolated_filesystem():
+                repository = Path.cwd()
+                (repository / 'subdirectory').mkdir()
+                os.chdir(repository / 'subdirectory')
+                flags = ['--debug', '--ssh-key', 'fixture'] if debug else []
+                with mock.patch.object(cli, 'repo_root_from_cwd', return_value=repository), \
+                     mock.patch.object(ssh_keys, 'collect_public_keys', return_value=['fixture']), \
+                     mock.patch.object(aws_deploy, 'create', return_value={}) as create:
+                    result = CliRunner().invoke(cli.app, ['create-aws-vm',
+                        '--account-id', '222222222222', '--subnet-id', 'subnet-fixture', *flags])
+                self.assertEqual(result.exit_code, 0, result.exception)
+                self.assertEqual(create.call_args.args[0], repository)
+                self.assertEqual(create.call_args.kwargs['image_dir'],
+                    repository / ('local-aws-app-debug' if debug else 'local-aws-app'))
+
+    def test_deployment_preserves_an_explicit_image_directory(self):
+        from veritee import aws_deploy
+        with mock.patch.object(aws_deploy, 'create', return_value={}) as create:
+            result = CliRunner().invoke(cli.app, ['create-aws-vm', '--account-id', '222222222222',
+                '--subnet-id', 'subnet-fixture', '--image-dir', 'my-image'])
+        self.assertEqual(result.exit_code, 0, result.exception)
+        self.assertEqual(create.call_args.kwargs['image_dir'], Path('my-image'))
+
     def test_bare_snp_project_rejects_unenforced_security_configuration(self):
         source = ROOT / 'examples/aws-proof-server'
         aws.validate_project(source)

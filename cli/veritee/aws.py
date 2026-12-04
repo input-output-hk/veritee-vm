@@ -104,8 +104,8 @@ def validate_project(source):
     metadata = json.loads((source / 'metadata.json').read_text())
     image = metadata['app_container_image']
     packaging_validation.require_pinned_image(image, 'app_container_image')
-    if metadata.get('provider', 'aws') != 'aws':
-        raise ValueError('The AWS prototype requires an AWS project')
+    if metadata.get('provider') != 'aws':
+        raise ValueError('The AWS prototype requires an explicit "provider": "aws" in project metadata')
     if any(field in metadata for field in ('outbound', 'outbound_policy_version', 'platform_outbound', 'egress_profile')):
         raise ValueError('The AWS prototype does not enforce Azure egress policies')
     for name in ('run.d/main', 'run.d/docker-compose.yml', 'run.d/Caddyfile.template'):

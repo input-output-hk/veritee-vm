@@ -1,6 +1,6 @@
 **/.git
 .temenos
-.veritee-build-package-cache
+**/.veritee-build-*
 local*
 **/__pycache__
 **/.pytest_cache

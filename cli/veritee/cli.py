@@ -2938,7 +2938,11 @@ def application_image_pull_auth(image: str) -> tuple[str, str]:
     match = re.fullmatch(r"([a-z0-9]{5,50})\.azurecr\.io", host)
     if match is None:
         return "", ""
-    return host, get_acr_access_token(match.group(1))
+    try:
+        return host, get_acr_access_token(match.group(1))
+    except (DeployerException, OSError):
+        log.warning("ACR credentials are unavailable for %s; trying an anonymous pull.", host)
+        return "", ""
 
 
 def slugify_dapp_name(name: str) -> str:
@@ -3279,7 +3283,7 @@ def warn_if_anonymous_dockerhub_pull() -> None:
 def dockerhub_env_secrets() -> Dict[str, str]:
     """Read optional Docker Hub credentials from the environment.
 
-    Returns Earthly secret name → value, empty when the env vars are unset.
+    Returns credential name → value, empty when the env vars are unset.
     The token should be a read-only Docker Hub personal access token, not the
     account password.
     """
@@ -5112,6 +5116,8 @@ def build_base_os_image(
         from veritee import aws
         return aws.build_image(Path.cwd(), verbose=verbose, run=run_native_build, debug=debug)
 
+    if not azure_snp:
+        raise typer.BadParameter("pass --azuresnp to select the build target")
     validate_unbound_attestation_build(
         debug=debug,
         allow_unbound_attestation=allow_unbound_attestation,
@@ -6094,13 +6100,14 @@ def create_aws_vm(
     resume: Annotated[bool, typer.Option(help="Reuse a completed upload and saved resources; requires --deployment-id")] = False,
 ):
     """Deploy the experimental local AWS image with direct SEV-SNP enabled."""
-    from veritee import aws, aws_deploy, ssh_keys
+    from veritee import aws_deploy, ssh_keys
     if not debug and ssh_key:
         raise typer.BadParameter("--ssh-key requires --debug")
     try:
         keys = ssh_keys.collect_public_keys(ssh_key or []) if debug else []
-        output = image_dir or Path('local-aws-app-debug' if debug else 'local-aws-app')
-        result = aws_deploy.create(repo_root_from_cwd(), image_dir=output,
+        repository = repo_root_from_cwd()
+        output = image_dir or repository / ('local-aws-app-debug' if debug else 'local-aws-app')
+        result = aws_deploy.create(repository, image_dir=output,
             profile=profile, region=region, expected_account=account_id,
             subnet_id=subnet_id, instance_type=instance_type, keys=keys,
             ssh_cidr=ssh_source_cidr, debug=debug, deployment_id=deployment_id, resume=resume)

@@ -15,6 +15,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class NativeBuildTests(unittest.TestCase):
+    def test_image_list_accepts_final_line_without_newline_and_requires_archives(self):
+        script = (ROOT / 'build/app-disk.sh').read_text()
+        loop = script[script.index('declare -A archives'):script.index('if [[ ! -f disk/run.d/main ]]')]
+        cases = [('image:1 app app.tar', True, 0),
+                 ('image:1 app app.tar', False, 1), ('# no images\n', True, 2)]
+        for contents, create_archive, expected in cases:
+            with self.subTest(contents=contents, create_archive=create_archive), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                config = root / 'app-images.conf'
+                config.write_text(contents)
+                (root / 'disk/container-images').mkdir(parents=True)
+                exporter = 'export_image() { printf image > "$3"; };\n' if create_archive else 'export_image() { :; };\n'
+                result = subprocess.run(['bash', '-euo', 'pipefail', '-c', exporter + loop.replace('/src/app-images.conf', str(config))],
+                                        cwd=root, text=True, capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected == 0:
+                    self.assertEqual((root / 'disk/container-images/app.tar').read_bytes(), b'image')
+
     def test_os_runner_accepts_new_project_files_without_component_wiring(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -89,6 +107,11 @@ printf manifest > image.manifest
                 with self.assertRaises(build.BuildError), build.registry_config():
                     pass
 
+    def test_anonymous_registry_has_no_fabricated_credentials(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with build.registry_config('public.azurecr.io') as directory:
+                self.assertEqual(json.loads((directory / 'config.json').read_text()), {'auths': {}})
+
     def test_builder_rejects_host_network_and_invalid_names(self):
         for environment in [{"VERITEE_BUILD_NETWORK": "host"}, {"VERITEE_BUILD_NETWORK": "none"},
                             {"VERITEE_BUILD_BUILDER": "bad/name"}]:
@@ -125,6 +148,7 @@ printf manifest > image.manifest
                 build.run(command, repo=directory, registry="source.azurecr.io", token="sensitive-token")
             self.assertEqual(cleanup.call_count, 2)
             self.assertIn("buildx", calls[0])
+            self.assertIn("--no-cache", calls[0])
             self.assertFalse(list(Path(directory).glob(".veritee-build-*")))
 
     def test_missing_sources_and_unknown_recipes_are_rejected(self):
