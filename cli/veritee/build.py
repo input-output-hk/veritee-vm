@@ -1,5 +1,5 @@
-"""Containerized Azure SNP builds using Docker, mkosi and systemd-repart."""
-from contextlib import contextmanager
+"""Containerized SNP builds using Docker, mkosi and systemd-repart."""
+from contextlib import contextmanager, ExitStack
 import base64
 import fcntl
 import json
@@ -20,30 +20,48 @@ class BuildError(RuntimeError):
     pass
 
 
-def base_command(os_config, attestation_mode, allow_unbound_attestation):
-    return ['python3', '-m', 'veritee.build', 'azure-snp-base', '--os-config', os_config,
+def base_command(os_config, attestation_mode, allow_unbound_attestation, *, provider='azure'):
+    if provider not in ('azure', 'aws'):
+        raise BuildError('Unsupported OS build provider')
+    return ['python3', '-m', 'veritee.build', provider + '-snp-base', '--os-config', os_config,
             '--attestation-mode', attestation_mode,
             '--allow-unbound-attestation', str(allow_unbound_attestation).lower()]
 
 
-def application_command(action, *, app_dir, image, guest_image, tls_mode, persist_size=None):
+def application_command(action, *, app_dir, image, guest_image, tls_mode, persist_size=None,
+                        provider='azure', os_dir=None, debug=False):
     command = ['python3', '-m', 'veritee.build', action, '--app-dir', app_dir, '--image', image,
                '--guest-image', guest_image, '--tls-mode', tls_mode]
     if persist_size is not None:
         command += ['--persist-size', persist_size]
+    if provider != 'azure':
+        command += ['--provider', provider, '--os-dir', str(os_dir), '--debug-image', str(debug).lower()]
     return command
 
 
-def check_inputs(repo, action, app_dir=None):
+def check_inputs(repo, action, app_dir=None, os_dir=None):
     repo = Path(repo).resolve()
-    required = ['build/Dockerfile', 'update_systemd.sh', 'veritee-os/docker-apt/verify.py']
+    required = ['build/Dockerfile', 'update_systemd.sh']
+    if action in ('azure-snp-base', 'aws-snp-base'):
+        required += ['build/snp-os.sh', 'veritee-os/mkosi/rootfs/mkosi.conf.j2',
+                     'veritee-os/mkosi/rootfs/mkosi.postinst.j2',
+                     'veritee-os/mkosi/initrd/mkosi.conf.j2',
+                     'veritee-os/mkosi/initrd/mkosi.postinst',
+                     'veritee-os/mkosi/rootfs/mkosi.repart/00-esp.conf',
+                     'veritee-os/mkosi/rootfs/mkosi.repart/10-root.conf',
+                     'veritee-os/mkosi/rootfs/mkosi.repart/11-root-verity.conf']
     if action == 'azure-snp-base':
-        required += ['build/azure-snp-os.sh', 'veritee-os/config-azure.yaml',
+        required += ['veritee-os/config-azure.yaml',
                      'veritee-os/config-azure.debug.yaml', 'server/azure_attestation_server/Cargo.lock',
                      'server/egress_proxy/Cargo.lock', 'cli/veritee/proxy_policy.py']
+        required += ['veritee-os/docker-apt/verify.py']
+    elif action == 'aws-snp-base':
+        required += ['veritee-os/config-aws.yaml', 'veritee-os/config-aws.debug.yaml',
+                     'veritee-os/mkosi/aws/rootfs/mkosi.extra/usr/local/bin/veritee-snp-report']
     elif action in ('app', 'extend'):
-        required += ['build/app-disk.sh', 'build/app-images.conf', 'veritee-os/app-disk/run.d/main', 'veritee-os/app-disk/setup.d/main',
-                     'veritee-os/app-disk/10-app.conf', 'veritee-os/app-disk/11-app-verity.conf']
+        required += ['build/app-disk.sh', 'build/app-images.conf.j2', 'veritee-os/app-disk/run.d/main', 'veritee-os/app-disk/setup.d/main',
+                     'veritee-os/app-disk/10-app.conf', 'veritee-os/app-disk/11-app-verity.conf',
+                     'veritee-os/docker-apt/verify.py']
         if app_dir is None:
             raise BuildError('Application source is required')
         app = Path(app_dir)
@@ -51,7 +69,7 @@ def check_inputs(repo, action, app_dir=None):
             app = repo / app
         required += [app / 'metadata.json', app / 'run.d/docker-compose.yml', app / 'run.d/Caddyfile.template']
         if action == 'extend':
-            required += ['local-base-os/disk.raw']
+            required += [(Path(os_dir) if os_dir else Path('local-base-os')) / 'disk.raw']
     else:
         raise BuildError('Unsupported build action')
     for name in required:
@@ -134,8 +152,8 @@ def run(command, *, repo, verbose=False, registry='', token=''):
     """Run only the fixed recipes represented by CLI-generated commands."""
     import argparse
     parser = argparse.ArgumentParser(prog='veritee-build')
-    parser.add_argument('action', choices=['azure-snp-base', 'app', 'extend'])
-    parser.add_argument('--os-config', choices=['config-azure.yaml', 'config-azure.debug.yaml'], default='config-azure.yaml')
+    parser.add_argument('action', choices=['azure-snp-base', 'aws-snp-base', 'app', 'extend'])
+    parser.add_argument('--os-config', choices=['config-azure.yaml', 'config-azure.debug.yaml', 'config-aws.yaml', 'config-aws.debug.yaml'], default='config-azure.yaml')
     parser.add_argument('--attestation-mode', choices=['maa', 'raw-sev-snp'], default='maa')
     parser.add_argument('--allow-unbound-attestation', choices=['true', 'false'], default='false')
     parser.add_argument('--app-dir')
@@ -143,11 +161,23 @@ def run(command, *, repo, verbose=False, registry='', token=''):
     parser.add_argument('--guest-image')
     parser.add_argument('--tls-mode', choices=['internal', 'azure_vault'])
     parser.add_argument('--persist-size', default='2G')
+    parser.add_argument('--provider', choices=['azure', 'aws'], default='azure')
+    parser.add_argument('--os-dir')
+    parser.add_argument('--debug-image', choices=['true', 'false'], default='false')
     if command[:3] != ['python3', '-m', 'veritee.build']:
         raise BuildError('Unsupported build command')
     args = parser.parse_args(command[3:])
     repo = Path(repo).resolve()
-    check_inputs(repo, args.action, args.app_dir)
+    check_inputs(repo, args.action, args.app_dir, args.os_dir)
+    if args.provider == 'aws' and (args.action != 'extend' or not args.os_dir or args.tls_mode != 'internal'):
+        raise BuildError('AWS application packaging requires extend, --os-dir and internal TLS')
+    if args.provider == 'azure' and (args.os_dir or args.debug_image != 'false'):
+        raise BuildError('AWS image options cannot change an Azure build')
+    if args.action == 'aws-snp-base':
+        if args.os_config not in ('config-aws.yaml', 'config-aws.debug.yaml') or args.attestation_mode != 'raw-sev-snp' or args.allow_unbound_attestation != 'false':
+            raise BuildError('AWS requires config-aws.yaml and bound direct SEV-SNP attestation')
+    elif args.os_config in ('config-aws.yaml', 'config-aws.debug.yaml'):
+        raise BuildError('The AWS profile requires the aws-snp-base build action')
     if args.allow_unbound_attestation == 'true' and args.os_config != 'config-azure.debug.yaml':
         raise BuildError('Unbound attestation requires the debug profile')
     environment = dict(os.environ)
@@ -162,7 +192,8 @@ def run(command, *, repo, verbose=False, registry='', token=''):
         for key in ('NO_PROXY', 'no_proxy'):
             environment[key] = environment['VERITEE_BUILD_NO_PROXY']
     builder, network = ensure_builder(repo, environment, verbose)
-    target = 'azure-snp-os-builder' if args.action == 'azure-snp-base' else 'app-disk-builder'
+    target = {'azure-snp-base': 'azure-snp-os-builder', 'aws-snp-base': 'aws-snp-os-builder',
+              'app': 'app-disk-builder', 'extend': 'app-disk-builder'}[args.action]
     # Names belong to this invocation. Concurrent callers cannot retag or
     # remove one another's builder images and runtime containers.
     identifier = uuid.uuid4().hex
@@ -177,8 +208,13 @@ def run(command, *, repo, verbose=False, registry='', token=''):
     if target == 'azure-snp-os-builder':
         build_command += ['--build-arg', 'ATTESTATION_MODE=' + args.attestation_mode,
                           '--build-arg', 'ALLOW_UNBOUND_ATTESTATION=' + args.allow_unbound_attestation]
+    elif target == 'app-disk-builder':
+        build_command += ['--build-arg', 'BUILD_PROVIDER=' + args.provider]
     build_command += [str(repo)]
-    output = repo / ('local' if args.action == 'app' else 'local-base-os' if args.action == 'azure-snp-base' else 'local-azure-snp')
+    output = repo / {'app': 'local', 'azure-snp-base': 'local-base-os',
+                     'aws-snp-base': 'local-aws-snp-debug' if args.os_config == 'config-aws.debug.yaml' else 'local-aws-snp', 'extend': 'local-azure-snp'}[args.action]
+    if args.provider == 'aws':
+        output = repo / ('local-aws-app-debug' if args.debug_image == 'true' else 'local-aws-app')
     output.mkdir(parents=True, exist_ok=True)
     # Docker may run on Warden's host while the CLI runs inside its container.
     # Stage a complete job under shared storage and translate only that root.
@@ -191,7 +227,8 @@ def run(command, *, repo, verbose=False, registry='', token=''):
     try:
         transcript += _command(build_command, cwd=repo, env=environment, verbose=verbose)
         with registry_config(registry, token) as credentials, \
-                tempfile.TemporaryDirectory(prefix='.veritee-build-', dir=work_root) as directory:
+                tempfile.TemporaryDirectory(prefix='.veritee-build-', dir=work_root) as directory, \
+                ExitStack() as runtime:
             workspace = Path(directory)
             host_workspace = host_root / workspace.name
             (workspace / 'out').mkdir()
@@ -199,6 +236,14 @@ def run(command, *, repo, verbose=False, registry='', token=''):
                            '--network', network,
                            '--mount', f'type=bind,source={host_workspace},target=/workdir',
                            '--env', 'OUTPUT_UID=' + str(os.getuid()), '--env', 'OUTPUT_GID=' + str(os.getgid())]
+            if args.action in ('azure-snp-base', 'aws-snp-base'):
+                # Keep verified package downloads across failed builds. Only OS
+                # jobs share this cache; serialize them to protect APT's files.
+                cache = work_root / '.veritee-build-package-cache'
+                cache.mkdir(parents=True, exist_ok=True)
+                lock = runtime.enter_context((cache / '.lock').open('a'))
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                run_command += ['--mount', f'type=bind,source={host_root / cache.name},target=/var/cache/mkosi']
             for key in PROXY_ENV:
                 if environment.get(key):
                     run_command += ['--env', key]
@@ -206,6 +251,10 @@ def run(command, *, repo, verbose=False, registry='', token=''):
                 run_command += ['--env', 'OS_CONFIG=' + args.os_config,
                                 '--env', 'ATTESTATION_MODE=' + args.attestation_mode,
                                 '--env', 'ALLOW_UNBOUND_ATTESTATION=' + args.allow_unbound_attestation]
+            elif args.action == 'aws-snp-base':
+                run_command += ['--env', 'OS_CONFIG=' + args.os_config,
+                                '--env', 'ATTESTATION_MODE=raw-sev-snp',
+                                '--env', 'ALLOW_UNBOUND_ATTESTATION=false']
             else:
                 app = Path(args.app_dir)
                 app = (app if app.is_absolute() else repo / app).resolve()
@@ -217,7 +266,8 @@ def run(command, *, repo, verbose=False, registry='', token=''):
                                 '--env', 'VERITEE_TLS_MODE=' + args.tls_mode,
                                 '--env', 'PERSIST_SIZE=' + args.persist_size]
                 if args.action == 'extend':
-                    _command(['cp', '--sparse=always', str(repo / 'local-base-os/disk.raw'),
+                    os_directory = Path(args.os_dir) if args.os_dir else repo / 'local-base-os'
+                    _command(['cp', '--sparse=always', str(os_directory / 'disk.raw'),
                               str(workspace / 'inputs/os.raw')], cwd=repo, env=environment, verbose=False)
             run_command += [image]
             transcript += _command(run_command, cwd=repo, env=environment, verbose=verbose)

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /root/run.d
+cp Caddyfile.template Caddyfile.generated
+docker compose up --detach --pull never --no-build

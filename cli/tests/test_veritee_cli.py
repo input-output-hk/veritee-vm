@@ -96,7 +96,7 @@ class CliRenameTests(unittest.TestCase):
         self.assertIn('--azuresnp', unstyle(str(result.exception) + result.output))
         build.assert_not_called()
 
-    def test_build_recipes_are_azure_snp_only(self):
+    def test_native_build_recipes_keep_azure_and_app_support(self):
         text = (REPOSITORY / "build/Dockerfile").read_text()
         self.assertIn("AS azure-snp-os-builder", text)
         self.assertIn("AS app-disk-builder", text)

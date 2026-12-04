@@ -1,6 +1,9 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+
+from veritee.aws import validate_project as validate_aws_project
 
 from veritee.outbound import (
     OutboundPolicyError,
@@ -230,6 +233,10 @@ class ComposeBoundaryTests(unittest.TestCase):
         self.assertTrue(compose_files)
         for path in compose_files:
             with self.subTest(path=path):
+                metadata = json.loads((path.parents[1] / 'metadata.json').read_text())
+                if metadata.get('provider') == 'aws':
+                    validate_aws_project(path.parents[1])
+                    continue
                 validate_compose_egress_boundary(
                     path,
                     allow_warden_host_access=(path.parents[1].name == "warden"),

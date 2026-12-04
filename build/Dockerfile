@@ -161,9 +161,13 @@ RUN python3 docker-apt/verify.py stage docker-apt/packages docker-packages
 
 # Assemble the mkosi project here: component builds and destinations belong
 # together, and new files do not need another copy command in the runner.
-FROM scratch AS os-project-common
-COPY veritee-os/config-azure*.yaml /
+FROM scratch AS os-boot-project
 COPY veritee-os/mkosi/initrd /initrd
+COPY veritee-os/mkosi/rootfs/mkosi.conf.j2 veritee-os/mkosi/rootfs/mkosi.postinst.j2 veritee-os/mkosi/rootfs/blacklist.conf /rootfs/
+COPY veritee-os/mkosi/rootfs/mkosi.repart /rootfs/mkosi.repart
+
+FROM os-boot-project AS os-project-common
+COPY veritee-os/config-azure*.yaml /
 COPY veritee-os/mkosi/rootfs /rootfs
 COPY --from=verified-docker-apt /workdir/docker-packages /docker-packages
 COPY veritee-os/measured_setup/main.py veritee-os/measured_setup/egress.py /rootfs/mkosi.extra/opt/measured_setup/
@@ -186,6 +190,10 @@ ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
 WORKDIR /workdir
 RUN apt-get install --assume-yes --no-install-recommends \
     python3-pip=25.1.1+dfsg-1 python3-venv=3.13.5-1 pipx=1.7.1-1
+COPY build/python-build.lock /src/python-build.lock
+RUN python3 -m pip download --no-deps --only-binary=:all: --require-hashes \
+    --requirement /src/python-build.lock --dest /opt/veritee-build-wheels
+ENV PIP_NO_INDEX=1 PIP_FIND_LINKS=/opt/veritee-build-wheels PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN pipx install git+https://github.com/systemd/mkosi.git@0f11ffe01a96fd0f6731bd2c98246ee19f2add16
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
     printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' > /etc/apt/sources.list && \
@@ -205,9 +213,9 @@ RUN pipx install /src/render_template
 
 FROM mkosi-builder AS azure-snp-os-builder
 COPY --from=os-project / /src/project
-COPY build/azure-snp-os.sh /usr/local/bin/build-azure-snp-os
+COPY build/snp-os.sh /usr/local/bin/build-snp-os
 WORKDIR /workdir
-ENTRYPOINT ["bash", "/usr/local/bin/build-azure-snp-os"]
+ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]
 
 FROM mkosi-builder AS docker-apt-install-test
 COPY veritee-os/docker-apt /workdir/docker-apt
@@ -215,11 +223,62 @@ COPY --from=verified-docker-apt /workdir/docker-packages /workdir/docker-package
 COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr /workdir/mkosi.pkgmngr
 ENTRYPOINT ["python3", "/workdir/docker-apt/install_test.py", "/root/.local/bin/mkosi", "/workdir/docker-packages", "/workdir/mkosi.pkgmngr", "/workdir/install-result.json"]
 
-FROM tools AS app-disk-builder
-SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+FROM tools AS aws-snp-tool
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
+RUN apt-get install --assume-yes --no-install-recommends \
+    build-essential=12.12 curl=8.14.1-2+deb13u2 make=4.4.1-2 musl-tools=1.2.5-3 perl=5.40.1-6 patch=2.8-2
+ARG RUSTUP_VERSION="1.28.1"
+ARG RUST_TOOLCHAIN="1.89.0"
+ARG RUSTUP_SHA256="a3339fb004c3d0bb9862ba0bce001861fe5cbde9c10d16591eb3f39ee6cd3e7f"
+RUN curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" && \
+    echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - && \
+    chmod +x /tmp/rustup-init && \
+    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" --target x86_64-unknown-linux-musl
+ENV PATH="/root/.cargo/bin:${PATH}"
+# snpguest 0.11.0; no Hyper-V/HCL feature is enabled.
+ADD --checksum=sha256:d1be8f48bb1149c9b798b916ae19b6f18bdbd2c79625b19ebb67f66d631385b0 https://codeload.github.com/virtee/snpguest/tar.gz/cfedc83d25c2d8387a12276b6b0808c8941ccb98 /tmp/snpguest.tar.gz
+WORKDIR /src/snpguest
+RUN tar --extract --gzip --file=/tmp/snpguest.tar.gz --strip-components=1 && rm /tmp/snpguest.tar.gz
+COPY build/aws-snpguest-lock.patch /tmp/aws-snpguest-lock.patch
+RUN patch --fuzz=0 -p1 < /tmp/aws-snpguest-lock.patch
+ENV CC_x86_64_unknown_linux_musl=musl-gcc CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+RUN cargo build --release --locked --no-default-features --target x86_64-unknown-linux-musl && \
+    install -D -m 0755 target/x86_64-unknown-linux-musl/release/snpguest /out/snpguest && \
+    install -D -m 0644 LICENSE /out/snpguest.LICENSE && \
+    rm -rf target /root/.cargo/registry
+
+FROM os-boot-project AS aws-os-project
+COPY veritee-os/config-aws.yaml veritee-os/config-aws.debug.yaml /
+# Shared package inputs apply to both phases; phase overrides are applied last.
+COPY veritee-os/mkosi/aws/common /rootfs
+COPY veritee-os/mkosi/aws/common /initrd
+COPY veritee-os/mkosi/rootfs/mkosi.extra/etc/fstab /rootfs/mkosi.extra/etc/fstab
+COPY veritee-os/mkosi/rootfs/mkosi.extra/etc/systemd/system/var-lib-containerd.mount /rootfs/mkosi.extra/etc/systemd/system/var-lib-containerd.mount
+COPY --chmod=0755 veritee-os/mkosi/rootfs/mkosi.extra/usr/lib/temenos/mount-persist /rootfs/mkosi.extra/usr/lib/veritee/mount-persist
+COPY veritee-os/mkosi/aws/rootfs /rootfs
+COPY veritee-os/mkosi/aws/initrd /initrd
+
+FROM mkosi-builder AS aws-snp-os-builder
+COPY --from=verified-docker-apt /workdir/docker-packages /src/project/docker-packages
+COPY --chmod=0755 --from=aws-snp-tool /out/snpguest /src/project/rootfs/mkosi.extra/usr/local/bin/snpguest
+COPY --from=aws-snp-tool /out/snpguest.LICENSE /src/project/rootfs/mkosi.extra/usr/share/doc/snpguest/LICENSE
+# Project files may also override a generated file at the same relative path.
+COPY --from=aws-os-project / /src/project
+# Git records the executable bit, while checkout umasks can change other modes.
+# Freeze the public project inputs before mkosi copies them into the guest.
+RUN find /src/project/rootfs /src/project/initrd -type d -exec chmod 0755 {} + && \
+    find /src/project/rootfs /src/project/initrd -type f -perm /111 -exec chmod 0755 {} + && \
+    find /src/project/rootfs /src/project/initrd -type f ! -perm /111 -exec chmod 0644 {} +
+COPY build/snp-os.sh /usr/local/bin/build-snp-os
+WORKDIR /workdir
+ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]
+
+FROM mkosi-builder AS app-disk-builder
+ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
+ARG BUILD_PROVIDER=azure
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # dockerd links libnftables even when its bridge/firewall integration is disabled.
-RUN apt-get install --assume-yes --no-install-recommends libnftables1
+RUN apt-get install --assume-yes --no-install-recommends libnftables1=1.1.3-1
 COPY --from=verified-docker-apt /workdir/docker-packages /tmp/docker-packages
 # Use the same verified Docker version in every isolated image exporter.
 RUN for package in /tmp/docker-packages/*.deb; do \
@@ -229,7 +288,18 @@ RUN for package in /tmp/docker-packages/*.deb; do \
 COPY veritee-os/app-disk /src/app-disk
 COPY veritee-os/mkosi/extend-os.repart /src/extend-os.repart
 COPY veritee-os/mkosi/combined.repart /src/combined.repart
-COPY build/app-images.conf /src/app-images.conf
+COPY build/app-images.conf.j2 /src/app-images.conf.j2
+# Render the image list and partition definitions with the same renderer as the OS.
+# The application-disk runner consumes the resulting files without provider branches.
+RUN case "$BUILD_PROVIDER" in azure|aws) ;; *) exit 2 ;; esac && \
+    printf 'provider: %s\n' "$BUILD_PROVIDER" > /tmp/app-profile.yaml && \
+    while IFS= read -r -d '' template; do \
+        /root/.local/bin/render_template /tmp/app-profile.yaml "$template"; \
+        chmod --reference="$template" "${template%.j2}"; \
+        rm "$template"; \
+        if [[ ! -s "${template%.j2}" ]]; then rm "${template%.j2}"; fi; \
+    done < <(find /src -type f -name '*.j2' -print0) && \
+    rm /tmp/app-profile.yaml
 COPY build/app-disk.sh /usr/local/bin/build-app-disk
 WORKDIR /workdir
 ENTRYPOINT ["bash", "/usr/local/bin/build-app-disk"]

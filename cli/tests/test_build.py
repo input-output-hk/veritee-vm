@@ -65,7 +65,7 @@ fi
 printf manifest > image.manifest
 ''')
             mkosi.chmod(0o755)
-            script = (ROOT / "build/azure-snp-os.sh").read_text()
+            script = (ROOT / "build/snp-os.sh").read_text()
             script = script.replace("/src/", str(source) + "/")
             script = script.replace("/root/.local/bin/", str(tools) + "/")
             script = script.replace("/workdir", str(workspace))

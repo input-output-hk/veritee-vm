@@ -1,0 +1,8 @@
+{
+    admin off
+}
+
+proof.aws.example.test {
+    tls internal
+    reverse_proxy app:6300
+}

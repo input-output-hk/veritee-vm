@@ -1,0 +1,7 @@
+{
+  "provider": "aws",
+  "name": "AWS SNP proof-server test",
+  "description": "Proof-server smoke test with separate bare SEV-SNP reports.",
+  "app_container_image": "docker.io/midnightntwrk/proof-server:9.0.0@sha256:1dbf40d735869d50fa518f49b7d7514c65746af9bbc27978a65ff1824c6842b3",
+  "persist_size": "4G"
+}

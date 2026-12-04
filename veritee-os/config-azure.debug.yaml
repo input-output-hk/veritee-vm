@@ -1,4 +1,4 @@
-# Debug profile: enable SSH and a root account with password "root".
+# Debug profile: deployment public keys for SSH, password login for the serial console.
 # Use this profile only for troubleshooting.
 debug: true
 # Enable the serial console for debugging.

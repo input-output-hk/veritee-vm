@@ -10,13 +10,14 @@ repository = "https://github.com/input-output-hk/veritee-vm"
 
 [tool.poetry.dependencies]
 python = "^3.10"
-jinja2 = "^3.1.2"
-pyyaml = "^6.0.1"
+jinja2 = "3.1.6"
+markupsafe = "3.0.4"
+pyyaml = "6.0.4"
 
 
 [tool.poetry.scripts]
 render_template = "render_template.__main__:main"
 
 [build-system]
-requires = ["poetry-core"]
+requires = ["poetry-core==2.2.1"]
 build-backend = "poetry.core.masonry.api"

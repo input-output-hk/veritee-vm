@@ -1,0 +1,13 @@
+[Unit]
+Description=Mount application persistence before starting containers
+After=local-fs.target
+Before=docker.service containerd.service
+ConditionPathExists=/dev/disk/by-partlabel/persist
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/lib/veritee/mount-persist
+
+[Install]
+WantedBy=multi-user.target

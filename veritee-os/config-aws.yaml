@@ -1,0 +1,11 @@
+# EC2 prototype for collecting direct AMD SEV-SNP reports at VMPL0.
+provider: aws
+azureSnp: false
+tty: false
+distribution: ubuntu
+release: noble
+snapshot: 20251013T000000Z
+kernel_package: linux-image-6.14.0-1014-aws
+kernel_version: 6.14.0-1014-aws
+kernel_package_version: 6.14.0-1014.14~24.04.1
+debug: false

@@ -1,5 +1,9 @@
 [Distribution]
-{% if azureSnp %}
+{% if provider | default('azure') == 'aws' %}
+Distribution={{ distribution }}
+Release={{ release }}
+Repositories=main,universe
+{% elif azureSnp %}
 Distribution=ubuntu
 Release=jammy
 Repositories=main,universe,restricted
@@ -12,16 +16,47 @@ Architecture=x86-64
 
 [Content]
 PackageDirectories=../docker-packages
-{% if debug %}
+{% if debug and provider | default('azure') != 'aws' %}
 ExtraTrees=mkosi.debug
 {% endif %}
 Bootable=yes
 Bootloader=uki
 
-{% if debug %}
+{% if provider | default('azure') == 'aws' %}
+RootPassword=hashed:!
+{% elif debug %}
 RootPassword=root
 {% endif %}
 
+{% if provider | default('azure') == 'aws' %}
+Packages=systemd=255.4-1ubuntu8.11
+         systemd-sysv=255.4-1ubuntu8.11
+         systemd-resolved=255.4-1ubuntu8.11
+         systemd-timesyncd=255.4-1ubuntu8.11
+         systemd-boot-efi=255.4-1ubuntu8.11
+         udev=255.4-1ubuntu8.11
+         kmod=31+20240202-2ubuntu7.1
+         {{ kernel_package }}={{ kernel_package_version }}
+         linux-modules-{{ kernel_version }}={{ kernel_package_version }}
+         cloud-init=25.2-0ubuntu1~24.04.1
+         cloud-guest-utils=0.33-1
+{% if debug %}
+         openssh-server=1:9.6p1-3ubuntu13.14
+         sudo=1.9.15p5-3ubuntu5.24.04.1
+         strace=6.8-0ubuntu2
+{% endif %}
+         ca-certificates=20240203
+         python3=3.12.3-0ubuntu2
+         curl=8.5.0-2ubuntu10.6
+         cryptsetup-bin=2:2.7.0-1ubuntu4.2
+         dmsetup=2:1.02.185-3ubuntu3.2
+         apparmor=4.0.1really4.0.1-0ubuntu0.24.04.4
+         iptables=1.8.10-3ubuntu2
+         /repository/docker-ce_29.2.1-1~ubuntu.22.04~jammy_amd64.deb
+         /repository/docker-ce-cli_29.2.1-1~ubuntu.22.04~jammy_amd64.deb
+         /repository/containerd.io_2.2.1-1~ubuntu.22.04~jammy_amd64.deb
+         /repository/docker-compose-plugin_5.0.2-1~ubuntu.22.04~jammy_amd64.deb
+{% else %}
 Packages=systemd=249.11-0ubuntu3.17
          systemd-sysv=249.11-0ubuntu3.17
          udev=249.11-0ubuntu3.17
@@ -79,10 +114,19 @@ Packages=systemd=249.11-0ubuntu3.17
          docker-ce-cli=5:29.2.1-1~ubuntu.22.04~jammy
          containerd.io=2.2.1-1~ubuntu.22.04~jammy
          docker-compose-plugin=5.0.2-1~ubuntu.22.04~jammy
+{% endif %}
          
 Initrds=../initrd/image
-KernelCommandLine={% if tty %} console=ttyS0 {% endif %}
- systemd.volatile=overlay {% if azureSnp %} modules_load=ecdsa_generic modules_load=ecdh_generic {% endif %}
+KernelCommandLine={% if provider | default('azure') == 'aws' %}ro {% endif %}{% if tty %} console=ttyS0 {% endif %} systemd.volatile=overlay {% if azureSnp %} modules_load=ecdsa_generic modules_load=ecdh_generic {% endif %}
+{% if provider | default('azure') == 'aws' %}
+# Modules come from the exact kernel/packages above; "default" is frozen by mkosi's pinned revision.
+KernelInitrdModules=default
+                    nvme
+                    ena
+                    dm-verity
+                    squashfs
+                    overlay
+{% endif %}
 #  rd.systemd.unit=emergency.target  
 # KernelCommandLine={% if tty %} console=ttyS0 systemd.log_level=debug systemd.log_target=console {% endif %}
 

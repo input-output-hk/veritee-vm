@@ -31,7 +31,7 @@ RemainAfterExit=yes
 ExecStart=/bin/sh -c 'set -e; mkdir /run/mytmpfs; mount -t tmpfs none /run/mytmpfs; dd if=/dev/mapper/root of=/run/mytmpfs/root.img'
 EOF
 
-# Azure does not mount those files anymore at boot. Without this, the VM will refuse to boot entierly.
+# Require the verified root mount before switching out of the initrd.
 mkdir -p $BUILDROOT/etc/systemd/system/initrd-root-fs.target.requires
 ln -sf ../sysroot.mount $BUILDROOT/etc/systemd/system/initrd-root-fs.target.requires/sysroot.mount
 

@@ -1,5 +1,9 @@
 [Distribution]
-{% if azureSnp %}
+{% if provider | default('azure') == 'aws' %}
+Distribution={{ distribution }}
+Release={{ release }}
+Repositories=main,universe
+{% elif azureSnp %}
 Distribution=ubuntu
 Release=jammy
 Repositories=main,universe,restricted
@@ -13,7 +17,7 @@ Architecture=x86-64
 [Content]
 MakeInitrd=yes
 
-{% if debug %}
+{% if debug and provider | default('azure') != 'aws' %}
 RootPassword=root
 {% endif %}
 
@@ -22,8 +26,17 @@ Format=cpio
 ManifestFormat = json
 
 [Content]
+{% if provider | default('azure') == 'aws' %}
+Packages=systemd=255.4-1ubuntu8.11
+         udev=255.4-1ubuntu8.11
+         dmsetup=2:1.02.185-3ubuntu3.2
+         kmod=31+20240202-2ubuntu7.1
+         libcryptsetup12=2:2.7.0-1ubuntu4.2
+         libseccomp2=2.5.5-1ubuntu3.1
+{% else %}
 Packages=systemd=249.11-0ubuntu3.17
          udev=249.11-0ubuntu3.17
          dmsetup=2:1.02.175-2.1ubuntu5
          kmod=29-1ubuntu1
          tpm2-tools=5.2-1build1
+{% endif %}
