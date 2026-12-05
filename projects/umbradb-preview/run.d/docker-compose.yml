@@ -1,0 +1,251 @@
+services:
+  guest-attestation:
+    # Collect boot and TLS evidence for Caddy to serve from /srv.
+    image: guest-attestation
+    restart: "no"
+    env_file:
+      - ./.guest-attestation.env
+    volumes:
+      - static_attestation:/srv
+      - /root/application_disk_root_hash:/application_disk_root_hash
+    devices:
+      - /dev/tpmrm0:/dev/tpmrm0
+    networks:
+      - constrained-attestation
+
+  # Prepares PostgreSQL's data directory on the persistent disk (not measured, not attested).
+  persist-init:
+    image: dapp:tee
+    restart: "no"
+    # A one-shot step: not UmbraDB, so not the image's UmbraDB healthcheck.
+    healthcheck:
+      disable: true
+    user: "0:0"
+    network_mode: "none"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        mkdir -p /persist/postgres
+        chown 70:70 /persist/postgres
+        chmod 0700 /persist/postgres
+    volumes:
+      - /mnt/persist/umbradb:/persist
+
+  # PostgreSQL 18 from the same image as the app (an application disk embeds one application image). No network:
+  # it listens only on a socket in the pg_socket volume, which the app shares, with peer authentication.
+  db:
+    image: dapp:tee
+    restart: unless-stopped
+    # The image's postgres user (Alpine).
+    user: "70:70"
+    network_mode: "none"
+    depends_on:
+      persist-init:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        export PGDATA=/persist/postgres
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+            initdb --username=postgres --auth-local=peer --auth-host=reject --encoding=UTF8 \
+                --locale-provider=builtin --builtin-locale=C.UTF-8
+        fi
+        # Ensure the role and database on a private socket before the shared one exists, so the app never sees a
+        # half-made database (and an interrupted first start is finished on the next).
+        mkdir -p /tmp/pg-init
+        pg_ctl -w -o "-c listen_addresses='' -k /tmp/pg-init" start
+        psql -h /tmp/pg-init -U postgres -d postgres -v ON_ERROR_STOP=1 -q <<'SQL'
+        SELECT 'CREATE ROLE umbradb' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'umbradb') \gexec
+        -- As provision.sh: CREATEROLE lets UmbraDB create its module roles.
+        ALTER ROLE umbradb LOGIN CREATEROLE;
+        SELECT 'CREATE DATABASE umbradb_preview OWNER umbradb'
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'umbradb_preview') \gexec
+        SQL
+        pg_ctl -w -m fast stop
+        exec postgres -c listen_addresses='' -k /var/run/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "/var/run/postgresql", "-U", "postgres", "-d", "umbradb_preview"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    stop_grace_period: 60s
+    volumes:
+      - /mnt/persist/umbradb:/persist
+      - pg_socket:/var/run/postgresql
+
+  # Answers for rpc.preview.midnight.network on the app's network and tunnels each connection to it through the
+  # measured egress proxy; TLS stays end to end between UmbraDB and the node.
+  rpc-forwarder:
+    image: guest-attestation
+    restart: unless-stopped
+    user: "10001:10001"
+    entrypoint: ["python3", "-u", "-c"]
+    command:
+      - |
+        import asyncio
+        import contextlib
+        import logging
+
+        DESTINATION = "rpc.preview.midnight.network:443"
+        PROXY_HOST = "egress-proxy"
+        PROXY_PORT = 18080
+        CONNECT_TIMEOUT = 15
+        MAX_CONNECTIONS = 16
+        active_connections = 0
+
+        async def relay(reader, writer):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+
+        async def handle_connection(reader, writer):
+            global active_connections
+            if active_connections >= MAX_CONNECTIONS:
+                writer.close()
+                await writer.wait_closed()
+                return
+            active_connections += 1
+            upstream_writer = None
+            tasks = []
+            try:
+                upstream_reader, upstream_writer = await asyncio.wait_for(
+                    asyncio.open_connection(PROXY_HOST, PROXY_PORT, limit=8192),
+                    CONNECT_TIMEOUT,
+                )
+                upstream_writer.write(
+                    f"CONNECT {DESTINATION} HTTP/1.1\r\nHost: {DESTINATION}\r\n\r\n".encode("ascii")
+                )
+                await upstream_writer.drain()
+                headers = await asyncio.wait_for(
+                    upstream_reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT
+                )
+                status = headers.split(b"\r\n", 1)[0].split()
+                if len(headers) > 8192 or len(status) < 2 or status[1] != b"200":
+                    raise ConnectionError("Measured egress proxy refused the RPC tunnel")
+                logging.info("RPC tunnel established through measured egress")
+                tasks = [
+                    asyncio.create_task(relay(reader, upstream_writer)),
+                    asyncio.create_task(relay(upstream_reader, writer)),
+                ]
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError,
+                    asyncio.LimitOverrunError) as error:
+                logging.warning("RPC tunnel failed: %s", type(error).__name__)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for connection in (writer, upstream_writer):
+                    if connection is not None:
+                        connection.close()
+                        with contextlib.suppress(OSError):
+                            await connection.wait_closed()
+                active_connections -= 1
+
+        async def main():
+            server = await asyncio.start_server(handle_connection, "0.0.0.0", 443)
+            logging.info("RPC forwarder ready; only %s is reachable", DESTINATION)
+            async with server:
+                await server.serve_forever()
+
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+        asyncio.run(main())
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "egress-proxy:172.30.255.1"
+    networks:
+      constrained-app:
+        aliases:
+          - rpc.preview.midnight.network
+
+  caddy:
+    image: caddy
+    restart: unless-stopped
+    environment:
+      # The module API's port (umbradb.config.ts listen.api), for HTTPS and attested requests.
+      APP_UPSTREAM: "app:8091"
+    extra_hosts:
+      - "attestation:host-gateway"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+      # The host attestation server reaches the private app through Caddy.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./Caddyfile.generated:/etc/caddy/Caddyfile:ro
+      - ${TEMENOS_TLS_CERTS_DIR:-./certs}:/certs:ro
+      - static_attestation:/srv
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      internet-access: {}
+      constrained-attestation:
+        # Bind the control API to this private network.
+        aliases:
+          - caddy-in-constrained-attestation-generator-network
+      constrained-app: {}
+
+  # UmbraDB: `umbradb run` on the image's /app/umbradb.config.ts, as the image's uid 10001. The configuration fixes the
+  # modules and reads these settings (the list is in the configuration file); they are measured as part of this file.
+  # The image's start.sh exports the database's history before `run`, so a new image continues the existing database.
+  app:
+    image: dapp:tee
+    restart: unless-stopped
+    environment:
+      UMBRADB_NETWORK: preview
+      # rpc-forwarder answers for this host name and tunnels to it, so TLS still ends at the node.
+      UMBRADB_NODE_URL: wss://rpc.preview.midnight.network
+      # The db service's socket, with peer authentication as the umbradb role; no password.
+      UMBRADB_DB_HOST: /var/run/postgresql
+      UMBRADB_DB_USER: umbradb
+      UMBRADB_DB_NAME: umbradb_preview
+      # Caddy serves the API at / (APP_UPSTREAM) and the admin endpoints at /admin/ (Caddyfile.template).
+      UMBRADB_LISTEN_API: 0.0.0.0:8091
+      UMBRADB_LISTEN_ADMIN: 0.0.0.0:8081
+      UMBRADB_API_DOCS: ui
+      # confidential-token-rpc puts this in the MetaMask URLs it hands out: keep it the Caddyfile's API host.
+      UMBRADB_PUBLIC_URL: https://preview.umbradb-tee.zkdojo.com
+    # depends_on orders only `docker compose up`; at a reboot Docker restarts db and app together, and UmbraDB refuses
+    # (and stays refused) when its database is not there yet. So wait for PostgreSQL's socket first.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until pg_isready -q -h /var/run/postgresql -U umbradb -d umbradb_preview; do sleep 1; done
+        exec /bin/sh /app/start.sh run --config /app/umbradb.config.ts
+    depends_on:
+      db:
+        condition: service_healthy
+      rpc-forwarder:
+        condition: service_started
+    # SIGTERM lets the height in progress finish.
+    stop_grace_period: 60s
+    volumes:
+      - pg_socket:/var/run/postgresql
+    networks:
+      - constrained-app
+
+volumes:
+  caddy_data:
+  caddy_config:
+  static_attestation:
+  pg_socket:
+
+networks:
+  # Only Caddy is on a network with internet access.
+  internet-access:
+    driver: bridge
+  # guest-attestation and Caddy.
+  constrained-attestation:
+    driver: bridge
+    internal: true
+  # Caddy, the app and the RPC forwarder; the node is reached only through the measured egress proxy.
+  constrained-app:
+    driver: bridge
+    internal: true

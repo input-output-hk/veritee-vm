@@ -1,0 +1,20 @@
+{
+    "name": "UmbraDB (preview)",
+    "description": "UmbraDB indexer for Midnight preview, with PostgreSQL. Persisted data is not attested; chain data trusts the upstream node.",
+    "app_container_image": "ghcr.io/midnightntwrk/umbradb-veritee@sha256:f98726e856282e8175e686d0e74a1c4f1192ae686696bfb5dc5466c5dc879a25",
+    "base_os_image": "temenostest.azurecr.io/temenos/base-os:0.5.3-raw-sev-snp@sha256:b1cbc60dc3377de94dd641d249865f751bbc9c51c505ea2feb5e8f22c31d4027",
+    "persist_size": "16G",
+    "proxy_allowed_paths": [
+        "/confidential-token-rpc/v1/registrations",
+        "/holdings-rest-api/v1/sources",
+        "/holdings-rest-api/v1/sessions/open",
+        "/holdings-rest-api/v1/holdings",
+        "/holdings-rest-api/v1/sessions/close"
+    ],
+    "outbound": [
+        {
+            "host": "rpc.preview.midnight.network",
+            "ports": [443]
+        }
+    ]
+}

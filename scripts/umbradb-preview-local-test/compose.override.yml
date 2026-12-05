@@ -1,0 +1,52 @@
+# Local run of projects/umbradb-preview/run.d/docker-compose.yml (run.sh), with what only the VM has replaced:
+# - the persistent disk and Caddy's generated configuration come from a scratch directory ($UMBRADB_SCRATCH);
+# - the measured egress proxy is egress-proxy.py, allowing only the node, on a network of its own with internet access;
+# - guest-attestation (it needs the VM's TPM) does not run;
+# - images are local tags, and Caddy listens on loopback ports only.
+services:
+  guest-attestation:
+    profiles: [vm-only]
+    env_file: !reset []
+
+  persist-init:
+    image: ${UMBRADB_IMAGE}
+    volumes:
+      - ${UMBRADB_SCRATCH}/persist:/persist
+
+  db:
+    image: ${UMBRADB_IMAGE}
+    volumes:
+      - ${UMBRADB_SCRATCH}/persist:/persist
+
+  app:
+    image: ${UMBRADB_IMAGE}
+
+  egress-proxy:
+    image: ${PYTHON_IMAGE}
+    command: ["python3", "-u", "/egress-proxy.py", "rpc.preview.midnight.network:443"]
+    volumes:
+      - ${EGRESS_PROXY_SCRIPT}:/egress-proxy.py:ro
+    networks:
+      local-egress:
+        aliases: [egress-proxy]
+
+  rpc-forwarder:
+    image: ${PYTHON_IMAGE}
+    extra_hosts: !reset []
+    depends_on: [egress-proxy]
+    networks:
+      local-egress: {}
+
+  caddy:
+    image: ${CADDY_IMAGE}
+    extra_hosts: !override
+      - "attestation:127.0.0.1"
+    ports: !override
+      - "127.0.0.1:${UMBRADB_TEST_HTTPS_PORT:-18443}:443"
+      - "127.0.0.1:${UMBRADB_TEST_PROXY_PORT:-18080}:8080"
+    volumes:
+      - ${UMBRADB_SCRATCH}/Caddyfile.generated:/etc/caddy/Caddyfile:ro
+
+networks:
+  local-egress:
+    driver: bridge
