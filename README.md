@@ -29,7 +29,7 @@ Veritee is split across several repositories:
 
 ## How it works
 
-1. **Base OS image.** `veritee-os/` is an mkosi project, driven by Earthly, that
+1. **Base OS image.** `veritee-os/` is an mkosi project, built in a pinned Docker environment, that
    produces an immutable Ubuntu-based guest with a dm-verity protected root
    filesystem. The image includes the attestation server, the measured egress
    proxy and the measured-setup service. Builds are reproducible, so a third
@@ -60,13 +60,17 @@ Veritee is split across several repositories:
 | `server/akx/` | Attested key-exchange crypto core for the attested channel. |
 | `server/guest_attestation/` | Guest helper image that collects boot and TLS evidence for the DApp. |
 | `services/` | systemd units installed into the base OS image. |
-| `projects/` | DApp projects. `projects/dapp` is the default; `projects/templates/` holds the shared setup and startup hooks. |
+| `veritee-os/app-disk/` | Platform partition definitions and default setup/startup hooks. |
+| `examples/` | Example applications; `examples/dapp` is the small default reference app. |
+| `projects/` | DApp projects, including the preprod proof server. |
 | `docs/` | Design notes and runbooks. |
-| `Earthfile` | Build targets for the base OS image, the deployable VM image and the guest binaries. |
+| `build/Dockerfile` | Build environments, guest binary builds and their destinations in the mkosi project. |
+| `build/app-images.conf` | Container references, loaded tags and archive names for app packaging. |
 
-Select a project with `--app-dir projects/<name>`. See
-[project configuration](docs/project-configuration.md) for the app port,
-hostnames and internal proxy connection.
+Select an example or a folder outside this checkout with `--app-dir <path>`.
+Use the same path when validating, packaging and registering. See
+[project configuration](docs/project-configuration.md) for the external-folder
+workflow, app port, hostnames and internal proxy connection.
 
 ## Installing the CLI
 
@@ -94,7 +98,7 @@ patches the VHD footer timestamp, checksum and disk UUID deterministically.
 
 You also need these tools on your `PATH`:
 
-- [Earthly](https://earthly.dev/) and Docker, for image builds and packaging
+- Docker Engine with the Buildx plugin, for image builds and packaging
 - the Azure CLI (`az`), for ACR and deployment workflows
 - [Terraform](https://developer.hashicorp.com/terraform/install), for `create-vm`
 
@@ -102,13 +106,19 @@ You also need these tools on your `PATH`:
 
 Build or pull a base OS image, package a DApp, deploy it and register it:
 
+First configure `examples/dapp/metadata.json` with actual digest-pinned image
+references; its placeholders are not ready to package.
+
 ```bash
 # 1. Base OS image (or `veritee pull-base-os-image` for an approved release)
 veritee build-base-os-image --azuresnp
 
-# 2. Package the DApp in projects/dapp into a deployable VM image
-export VERITEE_ACR_NAME=myregistry
+# 2. Package the DApp in examples/dapp into a deployable VM image
 veritee package-dapp-deployable-vm-image
+
+# Optional: publish the finished image to your ACR
+export VERITEE_ACR_NAME=myregistry
+veritee package-dapp-deployable-vm-image --push
 
 # 3. Deploy an Azure Confidential VM
 export ARM_SUBSCRIPTION_ID=<subscription-id>
@@ -117,12 +127,46 @@ veritee create-vm --azuresnp
 
 # 4. Register the DApp with a Warden
 export VERITEE_WARDEN_URL=https://warden.example.com
-veritee register-app --metadata-path local-azure-snp/metadata.json
+veritee register-app --app-dir examples/dapp --metadata-path local-azure-snp/metadata.json
 ```
 
 Each step has options for attestation modes, TLS modes, outbound network
 policy, OS release approval and deployment lifecycle. They are described in the
 [operator guide](docs/operator-guide.md).
+
+The Azure Terraform module requires `vhd_sha256`. `veritee create-vm` verifies
+the VHD and supplies it automatically. Direct Terraform calls must supply the
+64-character lowercase digest computed from the VHD; the module does not hash
+the file again.
+
+Packaging checks bundled registration limits and rebuild inputs locally before
+pulling images. Replace the example metadata's placeholder image references with
+digest pins, then run `veritee validate-dapp --app-dir examples/dapp` to check
+them independently, without contacting Warden. Packages record input hashes
+outside the measured disk and exclude generated `run.d/certs/`. Operator images
+that will not be registered can use `--no-registration-preflight`.
+
+### Publishing the application image with Skopeo
+
+If your build produces a single-image `linux/amd64` Docker archive, you can
+publish it with Skopeo. Run this outside the DApp source directory. Use a
+repository that both the packager and Warden can pull from, then set
+`app_container_image` in your DApp's `metadata.json` to the printed reference.
+
+```bash
+repo=myregistry.azurecr.io/dapp/example
+skopeo copy --digestfile app.digest docker-archive:app.tar "docker://$repo:v1" &&
+  printf '%s@%s\n' "$repo" "$(cat app.digest)"
+```
+
+Use `veritee package-dapp-deployable-vm-image` to build the measured disk.
+Its [app-disk recipe](build/app-disk.sh) embeds archives produced by a pinned
+version of Docker using `docker save`. Exporting the same registry image with
+Skopeo's `docker-archive:` transport can produce different tar bytes. During
+registration, Warden rebuilds the partition and compares its dm-verity root
+with the `application_root_hash` Veritee recorded in `local-azure-snp/pcrs.json`.
+Differences in archive bytes, file permissions, or startup scripts can make
+that check fail even when the image digest matches.
 
 ## Terminology
 
@@ -148,7 +192,7 @@ policy, OS release approval and deployment lifecycle. They are described in the
   design notes for binding a TLS session to the attested enclave.
 - [Egress proxy](server/egress_proxy/README.md) and its
   [security notes](server/egress_proxy/SECURITY.md); the
-  [guest attestation helper](server/guest_attestation/README.md).
+  [guest attestation helper](server/guest_attestation/).
 - Example projects: [Midnight proof server](docs/proof-server-preview.md) and
   [Midnight indexer](docs/indexer-standalone.md).
 
