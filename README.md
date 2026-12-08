@@ -146,6 +146,28 @@ them independently, without contacting Warden. Packages record input hashes
 outside the measured disk and exclude generated `run.d/certs/`. Operator images
 that will not be registered can use `--no-registration-preflight`.
 
+### Publishing the application image with Skopeo
+
+If your build produces a single-image `linux/amd64` Docker archive, you can
+publish it with Skopeo. Run this outside the DApp source directory. Use a
+repository that both the packager and Warden can pull from, then set
+`app_container_image` in your DApp's `metadata.json` to the printed reference.
+
+```bash
+repo=myregistry.azurecr.io/dapp/example
+skopeo copy --digestfile app.digest docker-archive:app.tar "docker://$repo:v1" &&
+  printf '%s@%s\n' "$repo" "$(cat app.digest)"
+```
+
+Use `veritee package-dapp-deployable-vm-image` to build the measured disk.
+Its [app-disk recipe](build/app-disk.sh) embeds archives produced by a pinned
+version of Docker using `docker save`. Exporting the same registry image with
+Skopeo's `docker-archive:` transport can produce different tar bytes. During
+registration, Warden rebuilds the partition and compares its dm-verity root
+with the `application_root_hash` Veritee recorded in `local-azure-snp/pcrs.json`.
+Differences in archive bytes, file permissions, or startup scripts can make
+that check fail even when the image digest matches.
+
 ## Terminology
 
 | Term | Meaning |
