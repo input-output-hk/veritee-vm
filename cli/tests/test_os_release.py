@@ -47,12 +47,19 @@ class ReleaseSigningTests(unittest.TestCase):
                    "signature_digest": "sha256:" + os_release.digest(jws.encode()),
                    "payload_digest": "sha256:" + os_release.digest(payload_bytes)}
         evidence = os_release.canonical(receipt)
-        selection = {"os_key": receipt["os_key"], "network": fixture["audience"]["network"],
+        selection = {"os_key": receipt["os_key"], "network": fixture["audience"]["network"], "chain_status": "confirmed",
                      "registry_address": fixture["audience"]["os_registry_address"], "manifest": envelope["manifest"],
                      "evidence": evidence, "report": report, "jws": jws, "payload": payload_bytes.decode(),
                      "entry": {"acceptance": "dev_signature_verified", "raw_disk_sha256": receipt["raw_disk_sha256"],
+                               "release_version": manifest["release_version"], "attestation_mode": manifest["attestation_mode"],
                                "pcr4": manifest["measurements"]["pcr4"], "evidence_digest": "sha256:" + os_release.digest(evidence.encode())}}
-        os_release.verify_acceptance_evidence(selection)
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(os_release, "warden_release_json", return_value=selection):
+            self.assertEqual(os_release.selection_from_entry(receipt["os_key"]), selection)
+            for status in ("pending", "failed", None):
+                with self.subTest(status=status), mock.patch.dict(selection, {"chain_status": status}):
+                    with self.assertRaisesRegex(ValueError, "confirmed"):
+                        os_release.selection_from_entry(receipt["os_key"])
         changed = copy.deepcopy(selection)
         changed["report"] += " "
         with self.assertRaisesRegex(ValueError, "digest"):
@@ -158,10 +165,18 @@ class AutomaticSelectionTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def test_resolves_the_exact_project_image_without_a_key(self):
-        with mock.patch.object(os_release, "query_registry", return_value=[{"os_key": "a" * 64, **self.entry}]) as query, \
+        rows = [
+            {"os_key": "b" * 64, "chain_status": "pending", **self.entry},
+            {"os_key": "a" * 64, "chain_status": "confirmed", "job_id": "approval-job", **self.entry},
+        ]
+        response = mock.Mock(is_redirect=False)
+        response.iter_content.return_value = [json.dumps(rows).encode()]
+        with mock.patch.dict(os.environ, {"VERITEE_WARDEN_URL": "https://warden.example/"}), \
+                mock.patch.object(os_release.requests, "get", return_value=response) as get, \
                 mock.patch.object(os_release, "selection_from_entry", return_value=self.selected) as view:
             self.assertEqual(os_release.resolve_selection(base_os_image=self.reference), self.selected)
-        query.assert_called_once_with("list-os-releases")
+        get.assert_called_once_with("https://warden.example/os/releases", timeout=120,
+                                    allow_redirects=False, stream=True)
         view.assert_called_once_with("a" * 64, self.entry)
 
     def test_missing_and_ambiguous_approvals_never_select_first_or_latest(self):
@@ -174,19 +189,18 @@ class AutomaticSelectionTests(unittest.TestCase):
             os_release.resolve_selection(base_os_image="another/image@sha256:" + "b" * 64)
 
     def test_malformed_or_duplicate_chain_listing_fails(self):
-        row = {"os_key": "a" * 64, **self.entry}
-        for rows in ({}, [None], [{"os_key": "invalid"}], [row, row]):
-            with self.subTest(rows=rows), mock.patch.object(os_release, "query_registry", return_value=rows), \
+        row = {"os_key": "a" * 64, "chain_status": "confirmed", **self.entry}
+        for rows in ({}, [None], [{"os_key": "invalid", "chain_status": "confirmed"}], [row, row]):
+            with self.subTest(rows=rows), mock.patch.object(os_release, "warden_release_json", return_value=rows), \
                     mock.patch.object(os_release, "selection_from_entry", return_value=self.selected), \
                     self.assertRaisesRegex(ValueError, "Invalid|duplicate"):
                 list(os_release.confirmed_selections())
 
     def test_advanced_override_cannot_change_the_project_image(self):
-        with mock.patch.object(os_release, "query_registry", return_value=self.entry) as query, \
-                mock.patch.object(os_release, "selection_from_entry", return_value=self.selected):
+        with mock.patch.object(os_release, "selection_from_entry", return_value=self.selected) as view:
             with mock.patch.dict(os.environ, {"TEMENOS_OS_RELEASE_KEY": "a" * 64}):
                 self.assertEqual(os_release.resolve_selection(base_os_image=self.reference), self.selected)
-            query.assert_called_once_with("get-os-release", os_key="a" * 64)
+            view.assert_called_once_with("a" * 64)
             with self.assertRaisesRegex(ValueError, "disagrees"):
                 os_release.resolve_selection("a" * 64, base_os_image="other/image@sha256:" + "d" * 64)
 
@@ -200,21 +214,21 @@ class AutomaticSelectionTests(unittest.TestCase):
                 os_release.resolve_selection(base_os_image=self.reference)
 
     def test_listing_is_partial_but_automatic_selection_cannot_hide_an_unavailable_match(self):
-        rows = [{"os_key": "b" * 64, **self.entry}, {"os_key": "a" * 64, **self.entry}]
-        def view(key, entry):
+        rows = [{"os_key": key * 64, "chain_status": "confirmed", **self.entry} for key in ("b", "a")]
+        def view(key, entry=None):
             if key == "b" * 64:
                 raise ValueError("missing evidence")
             return self.selected
-        with mock.patch.object(os_release, "query_registry", return_value=rows), \
+        with mock.patch.object(os_release, "warden_release_json", return_value=rows), \
                 mock.patch.object(os_release, "selection_from_entry", side_effect=view), \
                 self.assertLogs("veritee", level="WARNING") as logs:
             self.assertEqual(list(os_release.confirmed_selections(strict=False)), [self.selected])
         self.assertIn("Skipping", logs.output[0])
-        with mock.patch.object(os_release, "query_registry", return_value=rows), \
+        with mock.patch.object(os_release, "warden_release_json", return_value=rows), \
                 mock.patch.object(os_release, "selection_from_entry", side_effect=view), \
                 self.assertRaisesRegex(ValueError, "resolution is incomplete"):
             os_release.resolve_selection(base_os_image=self.reference)
-        with mock.patch.object(os_release, "query_registry", return_value=self.entry), \
+        with mock.patch.object(os_release, "warden_release_json", side_effect=AssertionError("no release listing")), \
                 mock.patch.object(os_release, "selection_from_entry", side_effect=view):
             self.assertEqual(os_release.resolve_selection("a" * 64, base_os_image=self.reference), self.selected)
 
@@ -276,7 +290,7 @@ class RegistrationSelectionTests(unittest.TestCase):
             # A stale local selector must not dictate the server's OS association.
             (directory / "os-release-selection.json").write_text('{"os_key":"stale"}')
             with mock.patch.dict(os.environ, {"TEMENOS_OS_RELEASE_KEY": "not-an-os-key"}, clear=True), \
-                    mock.patch.object(os_release, "query_registry") as query, \
+                    mock.patch.object(os_release, "warden_release_json") as query, \
                     mock.patch.object(cli, "post_warden_json_response", return_value=(202, {"job_id": "test-job", "status_url": "/jobs/test-job"})) as post:
                 result = CliRunner().invoke(cli.app, [
                     "register-app", "--metadata-path", str(metadata_path), "--app-dir", str(directory),

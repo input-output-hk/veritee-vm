@@ -176,13 +176,13 @@ class PackagingValidationTests(unittest.TestCase):
     def test_standalone_validation_is_local_even_when_a_warden_is_configured(self):
         with mock.patch.dict(os.environ, {cli.WARDEN_URL_ENV_VAR: "https://not-contacted.invalid"}), \
                 mock.patch.object(cli.requests, "get", side_effect=AssertionError("no validation HTTP requests")) as network, \
-                mock.patch.object(cli.os_release, "query_registry") as chain:
+                mock.patch.object(cli.os_release, "warden_release_json") as release_read:
             result = CliRunner().invoke(cli.app, ["validate-dapp", "--app-dir", str(self.app)])
         self.assertEqual(result.exit_code, 0, result.exception)
         self.assertIn('"scope": "local_inputs"', result.stdout)
         self.assertIn('"azure_vault_availability_checked": false', result.stdout)
         network.assert_not_called()
-        chain.assert_not_called()
+        release_read.assert_not_called()
 
     def test_invalid_package_inputs_fail_before_any_pull_build_or_key_creation(self):
         self.metadata["name"] = "x" * 33
@@ -294,13 +294,13 @@ class PackagingValidationTests(unittest.TestCase):
                      "--address", "203.0.113.10", "--attestation-domain-name", "att.example",
                      "--app-key", "fixture-only-key", "--no-poll"]
         with mock.patch.object(cli, "get_warden_json", side_effect=AssertionError("no extra Warden reads")) as get, \
-                mock.patch.object(cli.os_release, "query_registry") as chain, \
+                mock.patch.object(cli.os_release, "warden_release_json") as release_read, \
                 mock.patch.object(cli, "post_warden_json_response", return_value=(202,{"job_id":"fixture","status_url":"/jobs/fixture"})) as post:
             result = CliRunner().invoke(cli.app, arguments)
         self.assertEqual(result.exit_code, 0, result.exception)
         self.assertEqual(post.call_args.args[1]["metadata_json"].encode(), metadata_file.read_bytes())
         get.assert_not_called()
-        chain.assert_not_called()
+        release_read.assert_not_called()
         for option, value, error in [("--address", "https://" + "x" * 63 + ".example.test", "app field address"),
                                       ("--base-os-version", "different", "packaged OS release")]:
             changed = list(arguments)

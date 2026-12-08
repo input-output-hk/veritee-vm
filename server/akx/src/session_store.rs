@@ -211,3 +211,34 @@ fn evict_expired(map: &mut HashMap<Vec<u8>, Entry>, ttl: Duration) {
     let now = Instant::now();
     map.retain(|_, entry| now.duration_since(entry.created()) < ttl);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{client_establish, enclave_begin, EpochKey};
+
+    #[test]
+    fn with_records_evicts_expired_session() {
+        let config = SessionConfig::default();
+        let mut store = SessionStore::new(config);
+        let sid: &[u8] = b"ttl-proxy";
+        let epoch = EpochKey::generate(1);
+        let (pending, handshake) = enclave_begin(&epoch, sid, b"n");
+        let (enc, _, _) = client_establish(&epoch.public_bytes(), sid, b"n", &handshake).unwrap();
+        store.insert_pending(sid.to_vec(), pending).unwrap();
+        store.complete(sid, &enc).unwrap();
+        assert!(store.with_records(sid, |_, _| ()).is_ok());
+
+        let entries = store.inner.get_mut().unwrap();
+        let Entry::Established { created, .. } = entries.get_mut(sid).unwrap() else {
+            panic!("expected an established session");
+        };
+        *created -= config.ttl;
+
+        assert_eq!(
+            store.with_records(sid, |_, _| ()),
+            Err(SessionError::NotFound)
+        );
+        assert!(store.is_empty());
+    }
+}

@@ -99,13 +99,10 @@ initial reader; it will not forward Azure or wallet credentials to a registry.
 
 ## Accepted OS Selection
 
-Install the matching contract CLI and its locked dependencies, with Linux
-Node.js available on PATH. Configure an explicit network and registry:
+Set the HTTPS URL of the Warden you use for packaging and registration.
 
 ```bash
-export VERITEE_ATTESTATION_CLI_DIR=/path/to/temenos-smart-contracts/attestation-cli
-export VERITEE_OS_NETWORK=preprod
-export VERITEE_OS_REGISTRY=<new-os-registry-address>
+export VERITEE_WARDEN_URL=https://staging.warden.wastedp.io
 veritee os-release list
 # Set metadata.json.base_os_image to the exact digest-pinned IMAGE from the list.
 veritee package-dapp-deployable-vm-image --app-dir examples/my-app
@@ -136,11 +133,12 @@ No local contract CLI, OS-registry environment variables or selection sidecar
 are needed for the registration command. Optional hints from older clients
 are rejected if they disagree with the server's result.
 
-Selection reads confirmed typed contract state directly,
-then obtains hash-checked manifest/acceptance evidence through the Warden. It
-checks the historical developer signature without requiring that old key to
-remain enrolled today. Packaging repeats published-file validation and checks
-the resulting VM PCR4. A moved tag supplying different bytes fails.
+Selection uses Warden's read-only OS release endpoints for confirmed entries,
+manifests and acceptance evidence. The CLI checks the manifest and evidence
+hashes and the historical developer signature. Packaging validates the
+published files against the manifest and checks the resulting VM PCR4.
+Existing `VERITEE_OS_NETWORK` and `VERITEE_OS_REGISTRY` settings act as optional
+checks against Warden's registry identity.
 Downloads and extraction have a 1,800-second deadline. Slow links may set
 `VERITEE_OS_DOWNLOAD_TIMEOUT_SECONDS` to an integer from 1 to 86,400.
 

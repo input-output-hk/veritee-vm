@@ -163,28 +163,12 @@ def sign_manifest(manifest_bytes, private_key, audience, request_id, now, validi
             "signature": encode(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}}
 
 
-def query_registry(action, **arguments):
-    cli = release_env("VERITEE_ATTESTATION_CLI_DIR")
-    network, registry = release_env("VERITEE_OS_NETWORK"), release_env("VERITEE_OS_REGISTRY")
-    if not cli or not network or not registry or not re.fullmatch(r"[0-9a-f]{64}", registry):
-        raise ValueError("Set VERITEE_ATTESTATION_CLI_DIR, VERITEE_OS_NETWORK and VERITEE_OS_REGISTRY")
-    command = ["node", "--import=tsx", "src/run.ts", f"--action={action}", f"--network={network}", f"--contract={registry}"]
-    command.extend(f"--{k.replace('_', '-')}={v}" for k, v in arguments.items())
-    env = {k: v for k, v in os.environ.items() if k not in ("WALLET_SEED", "WARDEN_WALLET_SEED", "POINTER_ADMIN_SEED")}
-    result = subprocess.run(command, cwd=cli, env=env, check=True, capture_output=True, text=True, timeout=120)
-    for line in reversed(result.stdout.splitlines()):
-        if line.startswith(("{", "[", "null")):
-            return read_json(line)
-    raise ValueError("registry did not return a typed JSON result")
-
-
 def bounded_response(response, maximum=2 * 1024 * 1024):
-    response.raise_for_status()
-    if response.is_redirect:
-        response.close()
-        raise ValueError("OS release redirects are not allowed")
     chunks, length = [], 0
     try:
+        response.raise_for_status()
+        if response.is_redirect:
+            raise ValueError("OS release redirects are not allowed")
         for chunk in response.iter_content(64 * 1024):
             length += len(chunk)
             if length > maximum:
@@ -195,14 +179,29 @@ def bounded_response(response, maximum=2 * 1024 * 1024):
         response.close()
 
 
-def selection_from_entry(key, entry):
+def warden_release_json(key=None):
     base = release_env("VERITEE_WARDEN_URL", "").rstrip("/")
     if not base.startswith("https://"):
-        raise ValueError("VERITEE_WARDEN_URL must be HTTPS for OS manifest retrieval")
-    response = requests.get(f"{base}/os/releases/{key}", timeout=120, allow_redirects=False, stream=True)
-    selected = read_json(bounded_response(response))
-    if selected["entry"] != entry or selected["os_key"] != key or selected["network"] != release_env("VERITEE_OS_NETWORK") or selected["registry_address"] != release_env("VERITEE_OS_REGISTRY"):
-        raise ValueError("Warden OS view disagrees with configured ledger")
+        raise ValueError("Set VERITEE_WARDEN_URL to an HTTPS Warden URL for OS release lookup")
+    url = f"{base}/os/releases" if key is None else f"{base}/os/releases/{key}"
+    response = requests.get(url, timeout=120, allow_redirects=False, stream=True)
+    return read_json(bounded_response(response))
+
+
+def selection_from_entry(key, entry=None):
+    selected = warden_release_json(key)
+    if not isinstance(selected, dict):
+        raise ValueError("Invalid Warden OS release response")
+    if selected.get("chain_status") != "confirmed":
+        raise ValueError("Warden has not confirmed this OS release on-chain")
+    network = release_env("VERITEE_OS_NETWORK")
+    registry = release_env("VERITEE_OS_REGISTRY")
+    if (selected["os_key"] != key or
+            (entry is not None and selected["entry"] != entry) or
+            (network is not None and selected["network"] != network) or
+            (registry is not None and selected["registry_address"] != registry)):
+        raise ValueError("Warden OS release disagrees with the selected entry or configured ledger")
+    entry = selected["entry"]
     manifest_bytes = selected["manifest"].encode("utf-8")
     manifest = read_json(manifest_bytes)
     if digest(manifest_bytes) != key or canonical(manifest).encode() != manifest_bytes:
@@ -215,18 +214,23 @@ def selection_from_entry(key, entry):
 
 
 def confirmed_selections(*, strict=True):
-    entries = query_registry("list-os-releases")
+    entries = warden_release_json()
     if not isinstance(entries, list):
-        raise ValueError("Invalid OS registry listing")
+        raise ValueError("Invalid Warden OS release listing")
     seen = set()
     for row in entries:
-        key = row.get("os_key") if isinstance(row, dict) else None
+        if not isinstance(row, dict) or row.get("chain_status") not in ("confirmed", "pending", "failed"):
+            raise ValueError("Invalid Warden OS release status")
+        if row["chain_status"] != "confirmed":
+            continue
+        key = row.get("os_key")
         if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key) or key in seen:
             raise ValueError("Invalid or duplicate OS registry entry")
         seen.add(key)
-        # The confirmed chain supplies authority; Warden supplies checked bytes.
         try:
-            selected = selection_from_entry(key, {field: value for field, value in row.items() if field != "os_key"})
+            entry = {field: value for field, value in row.items()
+                     if field not in ("os_key", "chain_status", "job_id")}
+            selected = selection_from_entry(key, entry)
         except (ValueError, KeyError, IndexError, TypeError, InvalidSignature, requests.RequestException) as error:
             if strict:
                 raise ValueError(f"Cannot verify OS entry {key}; image resolution is incomplete. "
@@ -242,10 +246,7 @@ def resolve_selection(key=None, *, base_os_image=None):
     if key is not None:
         if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
             raise ValueError("Invalid OS release selector")
-        entry = query_registry("get-os-release", os_key=key)
-        if not entry:
-            raise ValueError("unknown OS release")
-        selected = selection_from_entry(key, entry)
+        selected = selection_from_entry(key)
     else:
         if not isinstance(base_os_image, str) or not base_os_image:
             raise ValueError("Choose a base_os_image from `veritee os-release list`")
