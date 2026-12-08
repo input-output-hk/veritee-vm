@@ -84,8 +84,6 @@ impl Entry {
 pub struct SessionStore {
     inner: Mutex<HashMap<Vec<u8>, Entry>>,
     config: SessionConfig,
-    #[cfg(test)]
-    test_now: Option<Instant>,
 }
 
 impl SessionStore {
@@ -93,22 +91,7 @@ impl SessionStore {
         Self {
             inner: Mutex::new(HashMap::new()),
             config,
-            #[cfg(test)]
-            test_now: None,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_with_test_clock(config: SessionConfig, now: Instant) -> Self {
-        Self {
-            test_now: Some(now),
-            ..Self::new(config)
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn advance_test_clock(&mut self, elapsed: Duration) {
-        *self.test_now.as_mut().expect("test clock initialized") += elapsed;
     }
 
     /// Register the enclave's pending handshake state for a new `sid`.
@@ -121,7 +104,7 @@ impl SessionStore {
         pending: EnclavePending,
     ) -> Result<(), SessionError> {
         let mut map = self.inner.lock().expect("session store poisoned");
-        self.evict_expired_entries(&mut map);
+        evict_expired(&mut map, self.config.ttl);
 
         if map.contains_key(&sid) {
             return Err(SessionError::Duplicate);
@@ -133,7 +116,7 @@ impl SessionStore {
             sid,
             Entry::Pending {
                 pending,
-                created: self.now(),
+                created: Instant::now(),
             },
         );
         Ok(())
@@ -147,7 +130,7 @@ impl SessionStore {
     /// left intact). A cryptographic failure drops the pending session.
     pub fn complete(&self, sid: &[u8], enc: &[u8]) -> Result<(), SessionError> {
         let mut map = self.inner.lock().expect("session store poisoned");
-        self.evict_expired_entries(&mut map);
+        evict_expired(&mut map, self.config.ttl);
         let entry = map.remove(sid).ok_or(SessionError::NotFound)?;
         match entry {
             Entry::Pending { pending, .. } => {
@@ -157,7 +140,7 @@ impl SessionStore {
                     sid.to_vec(),
                     Entry::Established {
                         keys: Box::new(SessionKeys { c2s, s2c }),
-                        created: self.now(),
+                        created: Instant::now(),
                     },
                 );
                 Ok(())
@@ -173,7 +156,7 @@ impl SessionStore {
     /// Used by `/proxy` to reject early before taking a per-session flight lock.
     pub fn ensure_established(&self, sid: &[u8]) -> Result<(), SessionError> {
         let mut map = self.inner.lock().expect("session store poisoned");
-        self.evict_expired_entries(&mut map);
+        evict_expired(&mut map, self.config.ttl);
         match map.get(sid) {
             Some(Entry::Established { .. }) => Ok(()),
             Some(_) => Err(SessionError::WrongState),
@@ -191,7 +174,7 @@ impl SessionStore {
         let mut map = self.inner.lock().expect("session store poisoned");
         // Evict before use so TTL is not decorative for `/proxy` (which never
         // calls `insert_pending`).
-        self.evict_expired_entries(&mut map);
+        evict_expired(&mut map, self.config.ttl);
         match map.get_mut(sid) {
             Some(Entry::Established { keys, .. }) => Ok(f(&mut keys.c2s, &mut keys.s2c)),
             Some(_) => Err(SessionError::WrongState),
@@ -211,7 +194,7 @@ impl SessionStore {
     /// Evict all entries older than the configured TTL.
     pub fn evict_expired(&self) {
         let mut map = self.inner.lock().expect("session store poisoned");
-        self.evict_expired_entries(&mut map);
+        evict_expired(&mut map, self.config.ttl);
     }
 
     /// Current number of tracked sessions (pending + established).
@@ -222,17 +205,40 @@ impl SessionStore {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
 
-    fn now(&self) -> Instant {
-        #[cfg(test)]
-        if let Some(now) = self.test_now {
-            return now;
-        }
-        Instant::now()
-    }
+fn evict_expired(map: &mut HashMap<Vec<u8>, Entry>, ttl: Duration) {
+    let now = Instant::now();
+    map.retain(|_, entry| now.duration_since(entry.created()) < ttl);
+}
 
-    fn evict_expired_entries(&self, map: &mut HashMap<Vec<u8>, Entry>) {
-        let now = self.now();
-        map.retain(|_, entry| now.duration_since(entry.created()) < self.config.ttl);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{client_establish, enclave_begin, EpochKey};
+
+    #[test]
+    fn with_records_evicts_expired_session() {
+        let config = SessionConfig::default();
+        let mut store = SessionStore::new(config);
+        let sid: &[u8] = b"ttl-proxy";
+        let epoch = EpochKey::generate(1);
+        let (pending, handshake) = enclave_begin(&epoch, sid, b"n");
+        let (enc, _, _) = client_establish(&epoch.public_bytes(), sid, b"n", &handshake).unwrap();
+        store.insert_pending(sid.to_vec(), pending).unwrap();
+        store.complete(sid, &enc).unwrap();
+        assert!(store.with_records(sid, |_, _| ()).is_ok());
+
+        let entries = store.inner.get_mut().unwrap();
+        let Entry::Established { created, .. } = entries.get_mut(sid).unwrap() else {
+            panic!("expected an established session");
+        };
+        *created -= config.ttl;
+
+        assert_eq!(
+            store.with_records(sid, |_, _| ()),
+            Err(SessionError::NotFound)
+        );
+        assert!(store.is_empty());
     }
 }

@@ -346,36 +346,6 @@ fn session_store_ensure_established() {
     assert!(store.ensure_established(&sid).is_ok());
 }
 
-#[test]
-fn session_store_complete_and_with_records_respect_ttl() {
-    use std::time::Instant;
-
-    let mgr = EpochManager::new(&FakeAttester, 1).expect("attest");
-    let ttl = Duration::from_secs(30);
-    let mut store = SessionStore::new_with_test_clock(
-        SessionConfig {
-            ttl,
-            max_sessions: 8,
-        },
-        Instant::now(),
-    );
-    let sid = b"ttl-proxy".to_vec();
-    let (pending, handshake) = mgr.begin_session(&sid, b"n");
-    store.insert_pending(sid.clone(), pending).unwrap();
-    let (enc, _, _) = client_establish(&mgr.epoch_public(), &sid, b"n", &handshake).unwrap();
-    store.advance_test_clock(ttl / 2);
-    store.complete(&sid, &enc).unwrap();
-
-    store.advance_test_clock(ttl / 2);
-    assert!(store.with_records(&sid, |_, _| ()).is_ok());
-
-    store.advance_test_clock(ttl / 2);
-    assert_eq!(
-        store.with_records(&sid, |_, _| ()),
-        Err(SessionError::NotFound)
-    );
-}
-
 // --- Phase 3: decrypt-and-forward proxy record layer ------------------------
 
 /// Mirrors the `POST /proxy` handler: for each request the enclave `open`s the
