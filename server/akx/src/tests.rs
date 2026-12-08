@@ -348,19 +348,28 @@ fn session_store_ensure_established() {
 
 #[test]
 fn session_store_complete_and_with_records_respect_ttl() {
+    use std::time::Instant;
+
     let mgr = EpochManager::new(&FakeAttester, 1).expect("attest");
-    let store = SessionStore::new(SessionConfig {
-        ttl: Duration::from_millis(30),
-        max_sessions: 8,
-    });
+    let ttl = Duration::from_secs(30);
+    let mut store = SessionStore::new_with_test_clock(
+        SessionConfig {
+            ttl,
+            max_sessions: 8,
+        },
+        Instant::now(),
+    );
     let sid = b"ttl-proxy".to_vec();
     let (pending, handshake) = mgr.begin_session(&sid, b"n");
     store.insert_pending(sid.clone(), pending).unwrap();
     let (enc, _, _) = client_establish(&mgr.epoch_public(), &sid, b"n", &handshake).unwrap();
+    store.advance_test_clock(ttl / 2);
     store.complete(&sid, &enc).unwrap();
+
+    store.advance_test_clock(ttl / 2);
     assert!(store.with_records(&sid, |_, _| ()).is_ok());
 
-    std::thread::sleep(Duration::from_millis(40));
+    store.advance_test_clock(ttl / 2);
     assert_eq!(
         store.with_records(&sid, |_, _| ()),
         Err(SessionError::NotFound)
