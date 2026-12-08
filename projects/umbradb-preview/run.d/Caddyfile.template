@@ -1,0 +1,52 @@
+{
+	# Caddy's private control API lets the guest helper read its TLS root CA.
+	admin caddy-in-constrained-attestation-generator-network:2019
+}
+
+# The first site is the attestation endpoint, the second the API: the guest's run hook reads them in this order.
+attestation.preview.umbradb-tee.zkdojo.com {
+	bind 0.0.0.0
+	root * /srv
+
+	handle_path /tee_attestation* {
+		reverse_proxy attestation:8000
+	}
+
+	file_server
+
+	{{ATTESTATION_TLS}}
+}
+
+preview.umbradb-tee.zkdojo.com {
+	bind 0.0.0.0
+
+	{{APP_TLS}}
+
+	# The admin endpoints (/status, /health/*, …) at /admin/, as on the umbradb host; /config stays private there too.
+	handle /admin/config {
+		respond 404
+	}
+	handle_path /admin/* {
+		reverse_proxy app:8081
+	}
+
+	# Registrations carry holders' secret keys: only the attested proxy (the :8080 site) may forward them.
+	handle /confidential-token-rpc/v1/registrations {
+		respond 404
+	}
+
+	# Opening a holdings session carries holders' secret keys too: attested proxy only.
+	handle /holdings-rest-api/v1/sessions/open {
+		respond 404
+	}
+
+	# The module API, with its docs at /docs (apiDocs: "ui").
+	handle {
+		reverse_proxy {$APP_UPSTREAM}
+	}
+}
+
+# Forward the host's attested proxy requests to the private app network.
+http://:8080 {
+	reverse_proxy {$APP_UPSTREAM}
+}
