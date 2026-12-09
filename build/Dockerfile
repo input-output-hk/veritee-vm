@@ -62,6 +62,7 @@ ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC DEBIAN_FRONTEND=noninteractive
 COPY --from=tools /etc/ssl/certs/ca-certificates.crt /usr/local/share/veritee/bootstrap-ca.crt
 COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr/usr/share/keyrings/ubuntu-archive-keyring.gpg /usr/share/keyrings/ubuntu-archive-keyring.gpg
 COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr/etc/apt/sources.list /etc/apt/sources.list
+COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr/etc/apt/apt.conf.d/99force-sources /etc/apt/apt.conf.d/99force-sources
 RUN rm -f /etc/apt/sources.list.d/* && \
     printf '%s\n' \
         'Acquire::https::CaInfo "/usr/local/share/veritee/bootstrap-ca.crt";' \
