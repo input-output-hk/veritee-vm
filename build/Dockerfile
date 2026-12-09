@@ -144,14 +144,15 @@ FROM os-project-${ALLOW_UNBOUND_ATTESTATION} AS os-project
 
 FROM tools AS mkosi-builder
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
+ENV PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /workdir
 RUN apt-get install --assume-yes --no-install-recommends \
-    python3-pip=25.1.1+dfsg-1 python3-venv=3.13.5-1 pipx=1.7.1-1 \
+    python3-pip=25.1.1+dfsg-1 \
     python3-setuptools=78.1.1-0.1 python3-setuptools-scm=8.2.1-1 \
     python3-poetry-core=2.1.2-2 python3-jinja2=3.1.6-1 \
     python3-markupsafe=2.1.5-1+b3 python3-yaml=6.0.2-1+b2
 # Build backends and renderer dependencies come from the Debian snapshot.
-RUN pipx install --system-site-packages --pip-args='--no-build-isolation --no-deps' \
+RUN python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps \
     git+https://github.com/systemd/mkosi.git@0f11ffe01a96fd0f6731bd2c98246ee19f2add16
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
     printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' > /etc/apt/sources.list && \
@@ -167,7 +168,7 @@ ADD --checksum=sha256:a77b3af564bb5143e7babb6aa6b098c6426be56b3811623748afc700a0
 RUN dpkg --install /tmp/apt-update/libapt.deb /tmp/apt-update/apt.deb /tmp/apt-update/apt-utils.deb && \
     rm -rf /tmp/apt-update && apt-get --version
 COPY veritee-os/render_template /src/render_template
-RUN pipx install --system-site-packages --pip-args='--no-build-isolation --no-deps' /src/render_template
+RUN python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps /src/render_template
 
 FROM mkosi-builder AS azure-snp-os-builder
 COPY --from=os-project / /src/project
