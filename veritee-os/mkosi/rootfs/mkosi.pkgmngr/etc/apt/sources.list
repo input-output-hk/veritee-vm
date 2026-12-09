@@ -1,4 +1,5 @@
-deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261208T000000Z resolute main restricted universe
-deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261208T000000Z resolute-updates main restricted universe
-deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261208T000000Z resolute-security main restricted universe
-deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261208T000000Z resolute-backports main restricted universe
+# Boot trial transport for the signed archive at https://snapshot.ubuntu.com/ubuntu/20261208T000000Z.
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://172.19.0.1:8809/ubuntu/20261208T000000Z resolute main restricted universe
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://172.19.0.1:8809/ubuntu/20261208T000000Z resolute-updates main restricted universe
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://172.19.0.1:8809/ubuntu/20261208T000000Z resolute-security main restricted universe
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://172.19.0.1:8809/ubuntu/20261208T000000Z resolute-backports main restricted universe
