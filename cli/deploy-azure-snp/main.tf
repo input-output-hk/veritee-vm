@@ -160,7 +160,9 @@ resource "null_resource" "vhd_upload" {
 
   provisioner "local-exec" {
     command = <<EOT
+      set -e
       az storage blob upload \
+        --auth-mode login \
         --account-name ${azurerm_storage_account.temen_os_sa.name} \
         --container-name ${azurerm_storage_container.temen_os_container.name} \
         --file ${var.vhd_path} \
@@ -171,6 +173,7 @@ resource "null_resource" "vhd_upload" {
 
       for i in $(seq 1 60); do
         if az storage blob show \
+          --auth-mode login \
           --account-name ${azurerm_storage_account.temen_os_sa.name} \
           --container-name ${azurerm_storage_container.temen_os_container.name} \
           --name temen-os.vhd \
