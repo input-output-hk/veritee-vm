@@ -25,9 +25,9 @@ def main():
                         str(extra / "fixture.deb")], check=True)
         pins = [f"{p['name']}={p['version']}" for p in lock["packages"]]
         # Docker's package hook needs groupadd inside the target filesystem.
-        pins.append("passwd=1:4.8.1-2ubuntu2.2")
+        pins.append("passwd=1:4.17.4-2ubuntu3.1")
         (root / "mkosi.conf").write_text(
-            "[Distribution]\nDistribution=ubuntu\nRelease=jammy\nArchitecture=x86-64\n"
+            "[Distribution]\nDistribution=ubuntu\nRelease=resolute\nArchitecture=x86-64\n"
             "[Content]\nBootable=no\nWithRecommends=no\n"
             f"PackageDirectories={packages}\nPackageDirectories={extra}\n"
             "Packages=" + "\n ".join([*pins, "veritee-local-package-test=1"]) + "\n"
