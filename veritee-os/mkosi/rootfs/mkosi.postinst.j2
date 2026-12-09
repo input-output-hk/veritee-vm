@@ -3,6 +3,10 @@
 echo "Removing Systemd GPT auto generator"
 rm $BUILDROOT/usr/lib/systemd/system-generators/systemd-gpt-auto-generator
 
+# Veritee extends PCR15 with the application root and TLS identity. Reserve it
+# for that sequence by masking systemd's automatic machine-ID measurement.
+ln -sfn /dev/null "$BUILDROOT/etc/systemd/system/systemd-pcrmachine.service" || exit 1
+
 echo "adding blacklist.conf"
 cp blacklist.conf $BUILDROOT/etc/modprobe.d/
 
