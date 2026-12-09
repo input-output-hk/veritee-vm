@@ -74,6 +74,10 @@ Packages=systemd=259.5-0ubuntu3
          openssh-server=1:10.2p1-2ubuntu3
         {% endif %}
 
+         # The Docker and Azure kernel package scripts create system groups.
+         passwd=1:4.17.4-2ubuntu3
+         adduser=3.153ubuntu1
+
          # Container runtime and Compose.
          docker-ce=5:29.2.1-1~ubuntu.22.04~jammy
          docker-ce-cli=5:29.2.1-1~ubuntu.22.04~jammy
