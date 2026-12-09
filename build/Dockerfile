@@ -65,7 +65,8 @@ COPY --from=tools /etc/ssl/certs/ca-certificates.crt /usr/local/share/veritee/bo
 COPY --chmod=0644 veritee-os/mkosi/rootfs/mkosi.pkgmngr/usr/share/keyrings/ubuntu-archive-keyring.gpg /usr/share/keyrings/ubuntu-archive-keyring.gpg
 COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr/etc/apt/sources.list /etc/apt/sources.list
 COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr/etc/apt/apt.conf.d/99force-sources /etc/apt/apt.conf.d/99force-sources
-RUN rm -f /etc/apt/sources.list.d/* && \
+# Let APT prefer the snapshot's xz indexes.
+RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-gzip-indexes && \
     printf '%s\n' \
         'Acquire::https::CaInfo "/usr/local/share/veritee/bootstrap-ca.crt";' \
         > /etc/apt/apt.conf.d/00veritee-bootstrap-ca && \
