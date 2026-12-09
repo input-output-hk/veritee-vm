@@ -22,31 +22,31 @@ Bootloader=uki
 RootPassword=root
 {% endif %}
 
-Packages=systemd=259.5-0ubuntu3
-         systemd-sysv=259.5-0ubuntu3
-         udev=259.5-0ubuntu3
+Packages=systemd=259.9-0ubuntu0.1
+         systemd-sysv=259.9-0ubuntu0.1
+         udev=259.9-0ubuntu0.1
          kmod=34.2-2ubuntu2
          dbus=1.16.2-2ubuntu4
-         tzdata=2026a-3ubuntu1
+         tzdata=2026f-0ubuntu0.26.04.1
          tpm2-tools=5.7-1build1
          dmsetup=2:1.02.205-2ubuntu3
          # Certificate trust and HTTPS access for Azure Key Vault.
-         ca-certificates=20260223
-         curl=8.18.0-1ubuntu2
+         ca-certificates=20261130ubuntu0.26.04.1
+         curl=8.18.0-1ubuntu2.8
          {% if azureSnp %}
-         systemd-boot-efi=259.5-0ubuntu3
+         systemd-boot-efi=259.9-0ubuntu0.1
          libtss2-dev=4.1.3-6
          libxmlsec1-1=1.3.9-1
          libxmlsec1-dev=1.3.9-1
-         libxml2-dev=2.15.2+dfsg-0.1
-         libssl-dev=3.5.5-1ubuntu3
+         libxml2-dev=2.15.2+dfsg-0.1ubuntu0.3
+         libssl-dev=3.5.5-1ubuntu3.8
          pkg-config=2.5.1-4
          linux-firmware=20260319.git217ca6e4.1ubuntu
-         linux-tools-7.0.0-1004-azure=7.0.0-1004.4
-         linux-cloud-tools-7.0.0-1004-azure=7.0.0-1004.4
-         linux-modules-7.0.0-1004-azure=7.0.0-1004.4
-         linux-image-7.0.0-1004-azure=7.0.0-1004.4
-         linux-headers-7.0.0-1004-azure=7.0.0-1004.4
+         linux-tools-7.0.0-1024-azure=7.0.0-1024.25
+         linux-cloud-tools-7.0.0-1024-azure=7.0.0-1024.25
+         linux-modules-7.0.0-1024-azure=7.0.0-1024.25
+         linux-image-7.0.0-1024-azure=7.0.0-1024.25
+         linux-headers-7.0.0-1024-azure=7.0.0-1024.25
          {% else %}
          systemd-boot
          systemd-resolved
@@ -56,8 +56,8 @@ Packages=systemd=259.5-0ubuntu3
          linux-headers-cloud-amd64
          {% endif %}
          # Host confinement and persistent firewall rules.
-         apparmor=5.0.0~beta1-0ubuntu7
-         apparmor-utils=5.0.0~beta1-0ubuntu7
+         apparmor=5.0.2-0ubuntu1~26.04.1
+         apparmor-utils=5.0.2-0ubuntu1~26.04.1
          iptables-persistent=1.0.24
 
          # Open verified filesystems and run measured setup.
@@ -65,17 +65,17 @@ Packages=systemd=259.5-0ubuntu3
          python3=3.14.3-0ubuntu2
 
         {% if debug %}
-         vim=2:9.1.2141-1ubuntu4
-         nano=8.7.1-1
-         apt=3.2.0
+         vim=2:9.1.2141-1ubuntu4.10
+         nano=8.7.1-1ubuntu0.1
+         apt=3.2.1ubuntu0.1
          net-tools=2.10-2ubuntu1
-         git=1:2.53.0-1ubuntu1
-         build-essential=12.12ubuntu2
-         openssh-server=1:10.2p1-2ubuntu3
+         git=1:2.53.0-1ubuntu1.2
+         build-essential=12.12ubuntu2.26.04.2
+         openssh-server=1:10.2p1-2ubuntu3.8
         {% endif %}
 
          # The Docker and Azure kernel package scripts create system groups.
-         passwd=1:4.17.4-2ubuntu3
+         passwd=1:4.17.4-2ubuntu3.1
          adduser=3.153ubuntu1
 
          # Container runtime and Compose.

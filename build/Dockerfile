@@ -56,7 +56,9 @@ RUN bash update_systemd.sh
 
 # ubuntu:resolute-20260421
 FROM ubuntu@sha256:d31acef2a964b6df1f2b7e20a1525c4f2378024e087a4f8a8a9a4247e6a79573 AS guest-rust-builder
-ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC DEBIAN_FRONTEND=noninteractive
+ENV SOURCE_DATE_EPOCH=946684800
+ENV TZ=UTC
+ENV DEBIAN_FRONTEND=noninteractive
 
 # Use the guest's frozen Ubuntu repository for both compilers.
 COPY --from=tools /etc/ssl/certs/ca-certificates.crt /usr/local/share/veritee/bootstrap-ca.crt
@@ -69,7 +71,7 @@ RUN rm -f /etc/apt/sources.list.d/* && \
         > /etc/apt/apt.conf.d/00veritee-bootstrap-ca && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        ca-certificates=20260223 curl=8.18.0-1ubuntu2 build-essential=12.12ubuntu2 && \
+        ca-certificates=20261130ubuntu0.26.04.1 curl=8.18.0-1ubuntu2.8 build-essential=12.12ubuntu2.26.04.2 && \
     rm /etc/apt/apt.conf.d/00veritee-bootstrap-ca /usr/local/share/veritee/bootstrap-ca.crt
 
 ARG RUSTUP_VERSION="1.28.1"
@@ -86,8 +88,8 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 
 FROM guest-rust-builder AS attestation-server
 RUN apt-get install --no-install-recommends -y \
-    pkg-config=2.5.1-4 libssl-dev=3.5.5-1ubuntu3 libtss2-dev=4.1.3-6 \
-    libxmlsec1-dev=1.3.9-1 libxml2-dev=2.15.2+dfsg-0.1 clang-21=1:21.1.8-6ubuntu1
+    pkg-config=2.5.1-4 libssl-dev=3.5.5-1ubuntu3.8 libtss2-dev=4.1.3-6 \
+    libxmlsec1-dev=1.3.9-1 libxml2-dev=2.15.2+dfsg-0.1ubuntu0.3 clang-21=1:21.1.8-6ubuntu1
 
 ARG ATTESTATION_MODE="maa"
 ARG ALLOW_UNBOUND_ATTESTATION="false"
