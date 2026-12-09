@@ -1,7 +1,7 @@
 [Distribution]
 {% if azureSnp %}
 Distribution=ubuntu
-Release=jammy
+Release=resolute
 Repositories=main,universe,restricted
 {% else %}
 Distribution=debian
@@ -22,8 +22,9 @@ Format=cpio
 ManifestFormat = json
 
 [Content]
-Packages=systemd=249.11-0ubuntu3.17
-         udev=249.11-0ubuntu3.17
-         dmsetup=2:1.02.175-2.1ubuntu5
-         kmod=29-1ubuntu1
-         tpm2-tools=5.2-1build1
+Packages=systemd=259.5-0ubuntu3
+         systemd-cryptsetup=259.5-0ubuntu3
+         udev=259.5-0ubuntu3
+         dmsetup=2:1.02.205-2ubuntu3
+         kmod=34.2-2ubuntu2
+         tpm2-tools=5.7-1build1
