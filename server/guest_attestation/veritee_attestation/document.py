@@ -1,12 +1,16 @@
 import json
+import logging
 import os
 import re
 import socket
 import ssl
 import subprocess
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, List
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 
@@ -239,20 +243,38 @@ def extract_first_der_x509(blob: bytes) -> bytes:
 
     return blob[:total_len]
 
-def get_cert_chain() -> List[str]:
-    root_cert = open("Azure Virtual TPM Root Certificate Authority 2023.crt", "r").read()
-    intermediate_cert = open("intermediate_ca.crt", "r").read()
-    
-    AIK_CERT_INDEX = "0x01C101D0"
-    nv_blob = tpm_nvread(AIK_CERT_INDEX)
-    cert_der = extract_first_der_x509(nv_blob)
-    # Parse the DER certificate
-    cert = x509.load_der_x509_certificate(cert_der, default_backend())
-    # Convert the certificate to PEM format
-    cert_pem = cert.public_bytes(encoding=serialization.Encoding.PEM).decode("utf-8")
+def is_current_issuer(cert: x509.Certificate, issuer: x509.Certificate, now: datetime) -> bool:
+    if cert.issuer != issuer.subject or not issuer.not_valid_before <= now <= issuer.not_valid_after:
+        return False
+    try:
+        cert.verify_directly_issued_by(issuer)
+    except InvalidSignature:
+        return False
+    return True
 
-    cert_chain = [cert_pem, intermediate_cert, root_cert]
-    return cert_chain
+
+def get_cert_chain() -> List[str]:
+    directory = Path(__file__).parent
+    root = x509.load_pem_x509_certificate(
+        (directory / "Azure Virtual TPM Root Certificate Authority 2023.crt").read_bytes()
+    )
+    intermediates = x509.load_pem_x509_certificates(
+        (directory / "azure-vtpm-intermediates.pem").read_bytes()
+    )
+    leaf = x509.load_der_x509_certificate(extract_first_der_x509(tpm_nvread("0x01C101D0")))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    chain = [leaf]
+    candidates = [*intermediates, root]
+    while chain[-1] != root:
+        issuer = next((cert for cert in candidates if is_current_issuer(chain[-1], cert, now)), None)
+        if issuer is None:
+            logging.warning("No current Azure vTPM chain for %s", leaf.issuer.rfc4514_string())
+            # Keep the leaf available while raw SNP attestation uses the HCL key.
+            chain = [leaf]
+            break
+        chain.append(issuer)
+        candidates.remove(issuer)
+    return [cert.public_bytes(serialization.Encoding.PEM).decode("ascii") for cert in chain]
 
 
 def build_attestation_payload() -> dict:
