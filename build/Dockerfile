@@ -54,45 +54,44 @@ RUN apt-get install --assume-yes --no-install-recommends \
 COPY update_systemd.sh .
 RUN bash update_systemd.sh
 
-# This is ubuntu:jammy-20251013
-FROM ubuntu@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS attestation-server
-
-# Freeze epoch for reproducibility
+# ubuntu:resolute-20260421
+FROM ubuntu@sha256:d31acef2a964b6df1f2b7e20a1525c4f2378024e087a4f8a8a9a4247e6a79573 AS guest-rust-builder
 ENV SOURCE_DATE_EPOCH=946684800
 ENV TZ=UTC
+ENV DEBIAN_FRONTEND=noninteractive
 
-# Ca-certificates
-# Needed to pull stuff from the snapshots, unfortunately
-RUN --mount=type=cache,target=/var/cache/apt \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive \
-    apt-get install -y --no-install-recommends \
-        ca-certificates=20211016 && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-# Frozen snapshot
-RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
+# Use the guest's frozen Ubuntu repository for both compilers.
+COPY --from=tools /etc/ssl/certs/ca-certificates.crt /usr/local/share/veritee/bootstrap-ca.crt
+COPY --chmod=0644 veritee-os/mkosi/rootfs/mkosi.pkgmngr/usr/share/keyrings/ubuntu-archive-keyring.gpg /usr/share/keyrings/ubuntu-archive-keyring.gpg
+COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr/etc/apt/sources.list /etc/apt/sources.list
+COPY veritee-os/mkosi/rootfs/mkosi.pkgmngr/etc/apt/apt.conf.d/99force-sources /etc/apt/apt.conf.d/99force-sources
+# Let APT prefer the snapshot's xz indexes.
+RUN rm -f /etc/apt/sources.list.d/* /etc/apt/apt.conf.d/docker-gzip-indexes && \
     printf '%s\n' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy main restricted universe' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy-updates main restricted universe' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy-security main restricted universe' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy-backports main restricted universe' \
-    > /etc/apt/sources.list && \
-    apt-get update
-
-RUN apt-get update && apt-get install --no-install-recommends -y \
-    curl=7.81.0-1ubuntu1.21 build-essential=12.9ubuntu3 pkg-config=0.29.2-1ubuntu3 libssl-dev=3.0.2-0ubuntu1.20 \
-    libtss2-dev=3.2.0-1ubuntu1.1 libxmlsec1=1.2.33-1build2 libxmlsec1-dev=1.2.33-1build2 libxml2-dev=2.9.13+dfsg-1ubuntu0.9 clang=1:14.0-55~exp2
+        'Acquire::https::CaInfo "/usr/local/share/veritee/bootstrap-ca.crt";' \
+        > /etc/apt/apt.conf.d/00veritee-bootstrap-ca && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates=20261130ubuntu0.26.04.1 curl=8.18.0-1ubuntu2.8 build-essential=12.12ubuntu2.26.04.2 && \
+    rm /etc/apt/apt.conf.d/00veritee-bootstrap-ca /usr/local/share/veritee/bootstrap-ca.crt
 
 ARG RUSTUP_VERSION="1.28.1"
 ARG RUST_TOOLCHAIN="1.89.0"
+ARG RUSTUP_SHA256="a3339fb004c3d0bb9862ba0bce001861fe5cbde9c10d16591eb3f39ee6cd3e7f"
 
 RUN curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" && \
+    echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - && \
     chmod +x /tmp/rustup-init && \
-    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
+    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" && \
+    rm /tmp/rustup-init
 
 ENV PATH="/root/.cargo/bin:${PATH}"
+
+FROM guest-rust-builder AS attestation-server
+RUN apt-get install --no-install-recommends -y \
+    pkg-config=2.5.1-4 libssl-dev=3.5.5-1ubuntu3.8 libtss2-dev=4.1.3-6 \
+    libxmlsec1-dev=1.3.9-1 libxml2-dev=2.15.2+dfsg-0.1ubuntu0.3 clang-21=1:21.1.8-6ubuntu1
+
 ARG ATTESTATION_MODE="maa"
 ARG ALLOW_UNBOUND_ATTESTATION="false"
 
@@ -113,42 +112,7 @@ RUN cd attestation_server && \
     esac && \
     cargo build --release --locked --no-default-features --features "$cargo_feature"
 
-# Keep the gateway build independent from TPM/attestation dependencies.
-# This is ubuntu:jammy-20251013.
-FROM ubuntu@sha256:104ae83764a5119017b8e8d6218fa0832b09df65aae7d5a6de29a85d813da2fb AS egress-proxy
-
-ENV SOURCE_DATE_EPOCH=946684800
-ENV TZ=UTC
-
-RUN --mount=type=cache,target=/var/cache/apt \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive \
-    apt-get install -y --no-install-recommends \
-        ca-certificates=20211016 && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
-RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
-    printf '%s\n' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy main restricted universe' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy-updates main restricted universe' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy-security main restricted universe' \
-    'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20251013T000000Z jammy-backports main restricted universe' \
-    > /etc/apt/sources.list && \
-    apt-get update
-
-RUN apt-get install --no-install-recommends -y \
-    curl=7.81.0-1ubuntu1.21 build-essential=12.9ubuntu3
-
-ARG RUSTUP_VERSION="1.28.1"
-ARG RUST_TOOLCHAIN="1.89.0"
-ARG RUSTUP_SHA256="a3339fb004c3d0bb9862ba0bce001861fe5cbde9c10d16591eb3f39ee6cd3e7f"
-RUN curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" && \
-    echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - && \
-    chmod +x /tmp/rustup-init && \
-    /tmp/rustup-init -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
-
-ENV PATH="/root/.cargo/bin:${PATH}"
+FROM guest-rust-builder AS egress-proxy
 WORKDIR /build/egress_proxy
 COPY server/egress_proxy .
 RUN cargo build --release --locked
@@ -183,10 +147,16 @@ FROM os-project-${ALLOW_UNBOUND_ATTESTATION} AS os-project
 
 FROM tools AS mkosi-builder
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
+ENV PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /workdir
 RUN apt-get install --assume-yes --no-install-recommends \
-    python3-pip=25.1.1+dfsg-1 python3-venv=3.13.5-1 pipx=1.7.1-1
-RUN pipx install git+https://github.com/systemd/mkosi.git@0f11ffe01a96fd0f6731bd2c98246ee19f2add16
+    python3-pip=25.1.1+dfsg-1 \
+    python3-setuptools=78.1.1-0.1 python3-setuptools-scm=8.2.1-1 \
+    python3-poetry-core=2.1.2-2 python3-jinja2=3.1.6-1 \
+    python3-markupsafe=2.1.5-1+b3 python3-yaml=6.0.2-1+b2
+# Build backends and renderer dependencies come from the Debian snapshot.
+RUN python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps \
+    git+https://github.com/systemd/mkosi.git@0f11ffe01a96fd0f6731bd2c98246ee19f2add16
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
     printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' > /etc/apt/sources.list && \
     apt-get update && apt-get install --assume-yes --no-install-recommends \
@@ -201,7 +171,7 @@ ADD --checksum=sha256:a77b3af564bb5143e7babb6aa6b098c6426be56b3811623748afc700a0
 RUN dpkg --install /tmp/apt-update/libapt.deb /tmp/apt-update/apt.deb /tmp/apt-update/apt-utils.deb && \
     rm -rf /tmp/apt-update && apt-get --version
 COPY veritee-os/render_template /src/render_template
-RUN pipx install /src/render_template
+RUN python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps /src/render_template
 
 FROM mkosi-builder AS azure-snp-os-builder
 COPY --from=os-project / /src/project
