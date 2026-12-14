@@ -1,9 +1,13 @@
+from datetime import datetime, timezone
 import importlib.util
 import json
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import mock_open, patch
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +116,35 @@ class MeasurementTests(unittest.TestCase):
             with self.subTest(blob=blob):
                 with self.assertRaises(ValueError):
                     self.generator.extract_first_der_x509(blob)
+
+
+class AzureCertificateChainTests(unittest.TestCase):
+    def test_selects_current_path_to_pinned_root(self):
+        generator = load_generator()
+        directory = SOURCE.parent
+        certs = x509.load_pem_x509_certificates(
+            (directory / "azure-vtpm-intermediates.pem").read_bytes()
+        )
+        regional, policy = certs[0], certs[-1]
+        root = x509.load_pem_x509_certificate(
+            (directory / "Azure Virtual TPM Root Certificate Authority 2023.crt").read_bytes()
+        )
+        # A regional CA is also a signed child of the policy CA and can serve
+        # as the NV certificate fixture without recording a particular VM.
+        with patch.object(generator, "tpm_nvread", return_value=regional.public_bytes(serialization.Encoding.DER)) as read_nv, \
+                patch.object(generator, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 10, tzinfo=timezone.utc)
+            self.assertEqual(
+                [x509.load_pem_x509_certificate(pem.encode("ascii")) for pem in generator.get_cert_chain()],
+                [regional, policy, root],
+            )
+            clock.now.return_value = datetime(2032, 1, 1, tzinfo=timezone.utc)
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(
+                    generator.get_cert_chain(),
+                    [regional.public_bytes(serialization.Encoding.PEM).decode("ascii")],
+                )
+            read_nv.assert_called_with("0x01C101D0")
 
 
 class PayloadTests(unittest.TestCase):

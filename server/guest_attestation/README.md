@@ -72,6 +72,21 @@ helper. It is not published as a host port.
 
 ## Current published image
 
+The helper source includes the Azure vTPM intermediates for East US,
+North Europe, UK South and West US and the Azure Cloud Virtual TPM CA
+2025 policy CA. It selects a signed path for the VM's current AK
+certificate through the pinned Azure Virtual TPM Root Certificate
+Authority 2023. If an issuer is missing or expired, it serves the AK
+certificate alone and logs the incomplete chain. Raw SNP verification
+can still authenticate the quote through the HCL key.
+
+The certificate sources are Microsoft's PKI distribution points for
+[East US](https://primary-cdn.pki.core.windows.net/eastus/cacerts/azurevtpmicapki/azurevtpmicause/cert.cer),
+[North Europe](https://primary-cdn.pki.core.windows.net/northeurope/cacerts/azurevtpmicapki/azurevtpmicaeun/cert.cer),
+[UK South](https://primary-cdn.pki.core.windows.net/uksouth/cacerts/azurevtpmicapki/azurevtpmicauks/cert.cer),
+[West US](https://primary-cdn.pki.core.windows.net/westus/cacerts/azurevtpmicapki/azurevtpmicausw/cert.cer)
+and the [policy CA](https://primary-cdn.pki.core.windows.net/eastus2/cacerts/azurevtpmpki/azurevtpmpolicycaeus2/cert.cer).
+
 The current pinned helper was published on 8 October 2026 as
 `20261008-pinned`. Its private Caddy hostname remains supported by the renamed
 DApp services:
