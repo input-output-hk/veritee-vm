@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 
 ARG ALLOW_UNBOUND_ATTESTATION=false
+# Syft v1.57.2, linux/amd64.
+ARG PROVENANCE_SCANNER_IMAGE=ghcr.io/anchore/syft@sha256:9c2563b5fb56e9f5e9cb5b6cf10b9ab0dc6a6d1c1b1e24165bcdf9c8c85a9584
 
 # debian:trixie-20251208-slim
 FROM debian@sha256:e711a7b30ec1261130d0a121050b4ed81d7fb28aeabcf4ea0c7876d4e9f5aca2 AS tools
@@ -175,6 +177,7 @@ RUN python3 -m pip install --user --break-system-packages --no-build-isolation -
 
 FROM mkosi-builder AS azure-snp-os-builder
 COPY --from=os-project / /src/project
+COPY --from=verified-docker-apt /workdir/docker-apt/lock.json /src/docker-apt-lock.json
 COPY build/azure-snp-os.sh /usr/local/bin/build-azure-snp-os
 WORKDIR /workdir
 ENTRYPOINT ["bash", "/usr/local/bin/build-azure-snp-os"]
@@ -203,4 +206,15 @@ COPY build/app-images.conf /src/app-images.conf
 COPY build/app-disk.sh /usr/local/bin/build-app-disk
 WORKDIR /workdir
 ENTRYPOINT ["bash", "/usr/local/bin/build-app-disk"]
+
+# Only deployable VM packaging needs a scanner.
+FROM ${PROVENANCE_SCANNER_IMAGE} AS provenance-scanner
+
+FROM app-disk-builder AS deployable-vm-builder
+ARG PROVENANCE_SCANNER_IMAGE
+ENV PROVENANCE_SCANNER_IMAGE=${PROVENANCE_SCANNER_IMAGE}
+COPY --from=provenance-scanner /syft /usr/local/bin/syft
+COPY --from=verified-docker-apt /workdir/docker-apt/lock.json /src/docker-apt-lock.json
+COPY build/collect-image-evidence.py /src/collect-image-evidence.py
+COPY build/syft.yaml /src/syft.yaml
 

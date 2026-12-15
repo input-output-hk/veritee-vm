@@ -78,10 +78,13 @@ class CliRenameTests(unittest.TestCase):
                     mock.patch.object(cli, "run_native_build") as build, \
                     mock.patch.object(os_release, "source_identity", return_value={"modified": False}), \
                     mock.patch.object(os_release, "record_build"), \
+                    mock.patch.object(cli.provenance, "invalidate"), \
+                    mock.patch.object(cli.provenance, "emit_base_os") as emit, \
                     mock.patch.object(cli, "write_pcr_measurements") as measurements, \
                     mock.patch.object(cli, "write_os_security_files"):
                 result = CliRunner().invoke(cli.app, ["build-base-os-image", "--azuresnp", "--attestation-mode", mode])
                 self.assertEqual(result.exit_code, 0, result.exception)
+                emit.assert_called_once()
                 command = build.call_args.args[0]
                 self.assertIn("azure-snp-base", command)
                 self.assertEqual(command[command.index("--attestation-mode") + 1], mode)

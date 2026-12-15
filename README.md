@@ -130,6 +130,21 @@ export VERITEE_WARDEN_URL=https://warden.example.com
 veritee register-app --app-dir examples/dapp --metadata-path local-azure-snp/metadata.json
 ```
 
+The two build commands emit `build-spec.json` and `dependency-manifest.json`
+beside their measurements in `local-base-os/` and `local-azure-snp/`.
+Keep the accompanying `provenance/` directory with the output. It holds
+digest-addressed build inputs and inventory evidence, including the clean Git
+source archive, the prepared DApp input bundle and offline image scan reports.
+Treat this directory as local build data because the bundles contain your
+source and configuration.
+
+Use the recorded `pull_reference` to replay the same image pull. It pins the
+original index when one was used. `reference` pins the concrete platform
+manifest. The `veritee-native-local` evidence profile reports gaps such as
+modified source trees and missing parent OS inventories. Warden qualification
+and publication of these sidecars are follow-up work under
+[Veritee spec #24](https://github.com/input-output-hk/veritee-spec/pull/24).
+
 Each step has options for attestation modes, TLS modes, outbound network
 policy, OS release approval and deployment lifecycle. They are described in the
 [operator guide](docs/operator-guide.md).

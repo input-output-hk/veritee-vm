@@ -50,6 +50,8 @@ class OptionalAcrTests(unittest.TestCase):
                             'manifest': json.dumps({'publication': {'reference': metadata['base_os_image']}})}
                 output = Path(cli.DAPP_OUTPUT_DIR)
                 output.mkdir()
+                (output / cli.AZURE_VHD_SOURCE_RAW_HASH_FILE).write_text('1' * 64)
+                (output / cli.AZURE_VHD_HASH_FILE).write_text('2' * 64)
                 stack.enter_context(mock.patch.dict(os.environ, {cli.ACR_NAME_ENV_VAR: 'publishregistry'} if should_push else {}, clear=True))
                 for name, value in [('load_app_source_metadata', metadata), ('resolve_persist_size', '2G'),
                                     ('resolve_packaging_tls_keyvault_name', None), ('write_application_root_hash', 'd' * 64),
@@ -57,6 +59,7 @@ class OptionalAcrTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(cli, name, return_value=value))
                 stack.enter_context(mock.patch.object(cli.os_release, 'resolve_selection', return_value=selected))
                 stack.enter_context(mock.patch.object(cli.os_release, 'pull_selected'))
+                emit = stack.enter_context(mock.patch.object(cli.provenance, 'emit_deployable_vm'))
                 source_record = {"files": {"metadata.json": "e" * 64}, "directories": []}
                 stack.enter_context(mock.patch.object(cli, 'app_build_context', return_value=nullcontext(Path('source'))))
                 stack.enter_context(mock.patch.object(cli, 'local_registration_profile', return_value={}))
@@ -74,6 +77,7 @@ class OptionalAcrTests(unittest.TestCase):
                 publish = stack.enter_context(mock.patch.object(cli, 'push_scratch_artifact_image'))
                 result = CliRunner().invoke(cli.app, ['package-dapp-deployable-vm-image', '--tls-mode', 'internal', *options])
                 self.assertEqual(result.exit_code, 0, result.exception)
+                emit.assert_called_once()
                 token.assert_not_called()
                 self.assertEqual(publish.call_count, int(should_push))
                 if should_push:

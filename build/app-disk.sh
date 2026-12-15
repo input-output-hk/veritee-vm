@@ -31,6 +31,15 @@ fi
 cp -a /workdir/inputs/project disk
 chown -R 0:0 disk
 mkdir -p disk/container-images
+if [[ "${CAPTURE_PROVENANCE:-}" == 1 ]]; then
+    mkdir -p /workdir/evidence/images
+    printf '{"SOURCE_DATE_EPOCH":"%s","TZ":"%s"}\n' "$SOURCE_DATE_EPOCH" "$TZ" > /workdir/evidence/build-environment.json
+    LC_ALL=C dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n' \
+        | LC_ALL=C sort > /workdir/evidence/builder.packages.tsv
+    cp /src/syft.yaml /src/docker-apt-lock.json /workdir/evidence/
+    printf '%s\n' "$PROVENANCE_SCANNER_IMAGE" > /workdir/evidence/syft-image.txt
+    sha256sum /usr/local/bin/syft | cut -d ' ' -f 1 > /workdir/evidence/syft.sha256
+fi
 export_image() {
     local reference=$1 alias=$2 destination=$3
     docker pull --platform linux/amd64 "$reference"
@@ -38,6 +47,14 @@ export_image() {
     image_id=$(docker image inspect --format '{{.Id}}' "$reference")
     docker tag "$image_id" "$alias"
     docker save --output "$destination" "$alias"
+    if [[ "${CAPTURE_PROVENANCE:-}" == 1 ]]; then
+        python3 /src/collect-image-evidence.py "$reference" "$4" "$destination" \
+            "/workdir/evidence/images/${destination##*/}"
+        local evidence="/workdir/evidence/images/${destination##*/}"
+        sha256sum -- "$destination" | cut -d ' ' -f 1 > "$evidence/archive.sha256"
+        unshare --net -- env -i PATH=/usr/bin:/bin /usr/local/bin/syft scan "docker-archive:$destination" \
+            --config /src/syft.yaml --scope squashed --quiet -o syft-json > "$evidence/syft.json"
+    fi
 }
 declare -A archives=()
 while read -r reference alias archive extra || [[ -n "$reference" ]]; do
@@ -47,12 +64,17 @@ while read -r reference alias archive extra || [[ -n "$reference" ]]; do
         exit 2
     fi
     archives[$archive]=1
+    role=helper
     if [[ "$reference" == \$* ]]; then
         variable=${reference:1}
         [[ "$variable" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo "Invalid image variable" >&2; exit 2; }
         reference=${!variable:?Missing image reference}
+        case "$variable" in
+            USER_DOCKER) role=dapp ;;
+            GUEST_ATTESTATION_IMAGE) role=guest_attestation ;;
+        esac
     fi
-    export_image "$reference" "$alias" "disk/container-images/$archive"
+    export_image "$reference" "$alias" "disk/container-images/$archive" "$role"
 done < /src/app-images.conf
 
 if [[ ${#archives[@]} -eq 0 ]]; then
@@ -93,6 +115,13 @@ elif [[ "$BUILD_ACTION" == extend ]]; then
         -E lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0,hash_seed=cc428aef-829d-4387-94e8-fb81df661bd8 persist.img
 else
     exit 2
+fi
+if [[ "${CAPTURE_PROVENANCE:-}" == 1 ]]; then
+    cp -a repart /workdir/evidence/repart
+    cp /src/app-images.conf /workdir/evidence/
+    for path in run.d/main setup.d/main run.d/.temenos-tls-mode; do
+        install -D -m 0644 "disk/$path" "/workdir/evidence/packaged-files/$path"
+    done
 fi
 systemd-repart --empty=allow --size=auto --dry-run=no --json=pretty \
     --no-pager --offline=yes --seed dbdda217-e7c1-4970-91b2-0f08656570f1 \
