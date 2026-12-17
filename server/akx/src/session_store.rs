@@ -54,11 +54,14 @@ impl Default for SessionConfig {
     }
 }
 
-/// The two directional record keys of an established session. Boxed inside
-/// [`Entry`] so a pending entry (the common, transient case) stays small.
+/// The two directional record keys of an established session, plus the
+/// transcript hash those keys are bound to. Boxed inside [`Entry`] so a
+/// pending entry (the common, transient case) stays small.
 struct SessionKeys {
     c2s: RecordKey,
     s2c: RecordKey,
+    /// `transcript_hash(sid, nonce_c, S_sess)`.
+    binding: [u8; 32],
 }
 
 enum Entry {
@@ -135,11 +138,12 @@ impl SessionStore {
         match entry {
             Entry::Pending { pending, .. } => {
                 // If this fails, the pending entry is intentionally dropped.
+                let binding = pending.transcript();
                 let (c2s, s2c) = enclave_complete(pending, enc)?;
                 map.insert(
                     sid.to_vec(),
                     Entry::Established {
-                        keys: Box::new(SessionKeys { c2s, s2c }),
+                        keys: Box::new(SessionKeys { c2s, s2c, binding }),
                         created: Instant::now(),
                     },
                 );
@@ -149,6 +153,20 @@ impl SessionStore {
                 map.insert(sid.to_vec(), other);
                 Err(SessionError::WrongState)
             }
+        }
+    }
+
+    /// Transcript hash of an established session.
+    ///
+    /// `/proxy` attaches this to the upstream request. A pending session is
+    /// `WrongState`; a missing or expired session is `NotFound`.
+    pub fn session_binding(&self, sid: &[u8]) -> Result<[u8; 32], SessionError> {
+        let mut map = self.inner.lock().expect("session store poisoned");
+        evict_expired(&mut map, self.config.ttl);
+        match map.get(sid) {
+            Some(Entry::Established { keys, .. }) => Ok(keys.binding),
+            Some(_) => Err(SessionError::WrongState),
+            None => Err(SessionError::NotFound),
         }
     }
 
@@ -227,6 +245,7 @@ mod tests {
         let (enc, _, _) = client_establish(&epoch.public_bytes(), sid, b"n", &handshake).unwrap();
         store.insert_pending(sid.to_vec(), pending).unwrap();
         store.complete(sid, &enc).unwrap();
+        assert!(store.session_binding(sid).is_ok());
         assert!(store.with_records(sid, |_, _| ()).is_ok());
 
         let entries = store.inner.get_mut().unwrap();
@@ -239,6 +258,7 @@ mod tests {
             store.with_records(sid, |_, _| ()),
             Err(SessionError::NotFound)
         );
+        assert_eq!(store.session_binding(sid), Err(SessionError::NotFound));
         assert!(store.is_empty());
     }
 }

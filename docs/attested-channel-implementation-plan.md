@@ -387,6 +387,13 @@ Headers are in scope for Phase 7, but only as an allowlisted set at first. `Cont
 is required immediately for proof-server `POST /prove`; forwarding arbitrary client headers
 is intentionally out of scope until there is a concrete need.
 
+The proxy itself sets one upstream header, `x-veritee-session-binding`. Its value is
+the standard Base64 encoding of the session transcript hash `T` (the value the epoch
+key signs, and the HPKE `info`). The client does not put this header in the tunnel
+envelope and cannot override it. An application that does not read it sees the same
+method, path, query, `Content-Type`, and body it did before. A Vault reads it and
+accepts a verdict only when the verdict names this value.
+
 Because Phase 7 introduces client-selected paths, the SSRF defense changes from "no
 client-controlled destination" to "client-controlled relative path only":
 
