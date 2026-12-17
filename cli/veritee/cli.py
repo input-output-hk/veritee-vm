@@ -313,6 +313,7 @@ app = typer.Typer(
 
 from veritee import os_release
 from veritee import packaging_validation as pack_validation
+from veritee import provenance
 app.add_typer(os_release.commands, name="os-release")
 
 def warn_if_installed_cli_out_of_sync() -> None:
@@ -1925,7 +1926,7 @@ def write_application_root_hash(
     return application_root_hash
 
 
-def write_pcr_measurements(disk_path: Path, output_path: Path, target: str) -> None:
+def write_pcr_measurements(disk_path: Path, output_path: Path, target: str, *, boot_evidence=None) -> None:
     if not disk_path.exists():
         raise DeployerException(f"Base Veritee OS image artifact not found: {disk_path}")
 
@@ -1947,6 +1948,8 @@ def write_pcr_measurements(disk_path: Path, output_path: Path, target: str) -> N
         "--output",
         str(measurement_output_path),
     ]
+    if boot_evidence is not None:
+        command += ["--boot-evidence", str(boot_evidence)]
     res = subprocess.run(
         command,
         cwd=str(repo_root),
@@ -3326,10 +3329,10 @@ def build_app_disk_command(*, app_dir, app_container_image, guest_attestation_im
         image=app_container_image, guest_image=guest_attestation_image, tls_mode=tls_mode)
 
 
-def run_native_build(command, *, verbose, cwd=None, registry="", acr_token=""):
+def run_native_build(command, *, verbose, cwd=None, registry="", acr_token="", evidence_dir=None):
     try:
         return native_build.run(command, repo=cwd or Path.cwd(), verbose=verbose,
-                                registry=registry, token=acr_token)
+                                registry=registry, token=acr_token, evidence_dir=evidence_dir)
     except native_build.BuildError as error:
         raise DeployerException(str(error)) from error
 
@@ -5163,26 +5166,25 @@ def build_base_os_image(
         allow_unbound_attestation=allow_unbound_attestation,
     )
 
-    build_source = os_release.source_identity(Path.cwd()) if not debug else None
-    stdout = run_native_build(command, verbose=verbose, cwd=Path.cwd())
+    repo = Path.cwd()
+    disk_output_dir = repo / DEFAULT_OS_DISK_DIR
+    with provenance.capture(disk_output_dir) as evidence:
+        build_source = provenance.checkout_identity(repo) if debug else os_release.source_identity(repo)
+        provenance.invalidate(disk_output_dir)
+        stdout = run_native_build(command, verbose=verbose, cwd=repo, evidence_dir=evidence)
+        disk_pcrs_path = disk_output_dir / PCRS_FILE
+        disk_path = disk_output_dir / "disk.raw"
 
-    disk_output_dir = Path.cwd() / DEFAULT_OS_DISK_DIR
-    disk_pcrs_path = disk_output_dir / PCRS_FILE
-
-    print_phase("GENERATING MEASUREMENTS", 2, 2)
-
-    log.info("Generating Azure SNP TEE measurements for the base Veritee OS image...")
-    write_pcr_measurements(
-        disk_output_dir / "disk.raw",
-        disk_pcrs_path,
-        "azure-snp",
-    )
-    write_os_security_files(
-        disk_output_dir,
-        disk_pcrs_path,
-    )
-    if build_source is not None:
-        os_release.record_build(Path.cwd(), disk_output_dir, build_source, command, attestation_mode.value)
+        print_phase("GENERATING MEASUREMENTS", 2, 2)
+        log.info("Generating Azure SNP TEE measurements for the base Veritee OS image...")
+        write_pcr_measurements(disk_path, disk_pcrs_path, "azure-snp", boot_evidence=evidence / "boot.json")
+        write_os_security_files(disk_output_dir, disk_pcrs_path)
+        if debug:
+            raw_hash = sha256_file(disk_path)
+        else:
+            record = os_release.record_build(repo, disk_output_dir, build_source, command, attestation_mode.value)
+            raw_hash = record["artifacts"][0]["sha256"]
+        provenance.emit_base_os(repo, disk_output_dir, evidence, build_source, raw_hash)
     log.info(f"Wrote base Veritee OS image TEE measurements to {disk_output_dir}")
 
     return stdout
@@ -5490,100 +5492,112 @@ def package_dapp_deployable_vm_image(
         "base Veritee OS image."
     )
 
-    with prepared_app_build_source(
-        app_dir_path,
-        tls_mode=tls_mode,
-        tls_keyvault_name=tls_keyvault_name,
-        allow_warden_egress_profile=allow_warden_egress_profile,
-    ) as (build_app_dir, shipped_metadata):
-        if pack_validation.source_tree(app_dir_path) != validation["source"]:
-            raise DeployerException("App source changed during packaging preflight; retry with stable inputs")
-        staged_source = pack_validation.source_tree(Path(build_app_dir))
-        expected_files = dict(validation["source"]["files"])
-        expected_files[APP_METADATA_FILE] = pack_validation.file_hash(Path(build_app_dir) / APP_METADATA_FILE)
-        if (staged_source["files"] != expected_files
-                or staged_source["directories"] != validation["source"]["directories"]
-                or shipped_metadata != validation["shipped_metadata"]):
-            raise DeployerException("App source changed while staging; retry with stable inputs")
-        preflight_check_build_inputs(
-            EXTEND_OS_ACTION,
-            {
-                "APP_DIR": build_app_dir,
-                "OS_RAW": str(DEFAULT_OS_DISK_DIR / "disk.raw"),
-            },
-        )
-        log.info(
-            color_text(
-                " ✓ Preflight: required packaging inputs are present.",
-                COLOR_GREEN,
-            )
-        )
-
-        command = build_extend_os_command(
-            app_dir=build_app_dir,
-            persist_size=persist_size,
-            app_container_image=metadata["app_container_image"],
-            guest_attestation_image=guest_attestation_image,
-            registry=registry,
-            acr_token=acr_token,
+    repo = Path.cwd()
+    vm_image_output_dir = repo / DAPP_OUTPUT_DIR
+    with provenance.capture(vm_image_output_dir) as evidence:
+        build_source = provenance.checkout_identity(repo)
+        provenance.invalidate(vm_image_output_dir)
+        with prepared_app_build_source(
+            app_dir_path,
             tls_mode=tls_mode,
+            tls_keyvault_name=tls_keyvault_name,
+            allow_warden_egress_profile=allow_warden_egress_profile,
+        ) as (build_app_dir, shipped_metadata):
+            if pack_validation.source_tree(app_dir_path) != validation["source"]:
+                raise DeployerException("App source changed during packaging preflight; retry with stable inputs")
+            staged_source = pack_validation.source_tree(Path(build_app_dir))
+            expected_files = dict(validation["source"]["files"])
+            expected_files[APP_METADATA_FILE] = pack_validation.file_hash(Path(build_app_dir) / APP_METADATA_FILE)
+            if (staged_source["files"] != expected_files
+                    or staged_source["directories"] != validation["source"]["directories"]
+                    or shipped_metadata != validation["shipped_metadata"]):
+                raise DeployerException("App source changed while staging; retry with stable inputs")
+            preflight_check_build_inputs(
+                EXTEND_OS_ACTION,
+                {
+                    "APP_DIR": build_app_dir,
+                    "OS_RAW": str(DEFAULT_OS_DISK_DIR / "disk.raw"),
+                },
+            )
+            log.info(
+                color_text(
+                    " ✓ Preflight: required packaging inputs are present.",
+                    COLOR_GREEN,
+                )
+            )
+
+            command = build_extend_os_command(
+                app_dir=build_app_dir,
+                persist_size=persist_size,
+                app_container_image=metadata["app_container_image"],
+                guest_attestation_image=guest_attestation_image,
+                registry=registry,
+                acr_token=acr_token,
+                tls_mode=tls_mode,
+            )
+
+            stdout = run_native_build(
+                command, verbose=verbose, cwd=Path.cwd(), registry=registry, acr_token=acr_token,
+                evidence_dir=evidence,
+            )
+
+        log.info(color_text(" ✓ Deployable VM image packaging finished.", COLOR_GREEN))
+
+        print_phase("TEE METADATA GENERATION", 4, 6)
+
+        disk_pcrs_path = vm_image_output_dir / PCRS_FILE
+
+        print_tee_step("Generating Azure SNP TEE metadata for the deployable VM image...")
+        application_root_hash = write_application_root_hash(
+            vm_image_output_dir / "disk.manifest",
+            disk_pcrs_path,
+            require_app_label=True,
         )
+        log.info(f"Application root hash (dm-verity app partition): {application_root_hash}")
 
-        stdout = run_native_build(
-            command, verbose=verbose, cwd=Path.cwd(), registry=registry, acr_token=acr_token,
+        write_pcr_measurements(
+            vm_image_output_dir / "disk.raw",
+            disk_pcrs_path,
+            "azure-snp",
+            boot_evidence=evidence / "boot.json",
         )
+        pcr4 = load_pcr4_measurement(disk_pcrs_path)
+        if pcr4 != selected_os["entry"]["pcr4"]:
+            raise DeployerException("Packaged VM PCR4 differs from selected OS release")
+        write_json(vm_image_output_dir / "os-release-selection.json", selected_os)
+        log.info(f"Azure SNP PCR4 measurement: {pcr4}")
 
-    log.info(color_text(" ✓ Deployable VM image packaging finished.", COLOR_GREEN))
+        policy_template = resolve_policy_template(Path.cwd(), vm_image_output_dir / POLICY_FILE)
+        write_os_security_files(
+            vm_image_output_dir,
+            disk_pcrs_path,
+            policy_template,
+        )
+        write_app_metadata(vm_image_output_dir, shipped_metadata)
+        write_tls_mode(vm_image_output_dir, tls_mode)
+        snapshot = pack_validation.make_snapshot(
+            app_dir_path, (vm_image_output_dir / APP_METADATA_FILE).read_bytes(), tls_mode,
+            guest_attestation_image, application_root_hash, pcr4, selected_os,
+            validation["profile"], source_record=validation["source"],
+        )
+        snapshot["registration_preflight"] = registration_preflight
+        snapshot_path = vm_image_output_dir / pack_validation.SNAPSHOT_FILE
+        write_json(snapshot_path, snapshot)
+        snapshot_path.chmod(0o600)
+        log.info(color_text(
+            f" ✓ Wrote metadata, TLS mode, policy template, application root hash, and PCR measurements to {DAPP_OUTPUT_DIR}/", COLOR_GREEN))
 
-    print_phase("TEE METADATA GENERATION", 4, 6)
+        print_phase("VHD CONVERSION", 5, 6)
 
-    vm_image_output_dir = Path.cwd() / DAPP_OUTPUT_DIR
-    disk_pcrs_path = vm_image_output_dir / PCRS_FILE
+        deployment_root = Path.cwd() / "cli"
+        print_tee_step("Converting the deployable VM image to an Azure-compatible VHD...")
+        resize_azure_disk(deployment_root, vm_image_output_dir)
 
-    print_tee_step("Generating Azure SNP TEE metadata for the deployable VM image...")
-    application_root_hash = write_application_root_hash(
-        vm_image_output_dir / "disk.manifest",
-        disk_pcrs_path,
-        require_app_label=True,
-    )
-    log.info(f"Application root hash (dm-verity app partition): {application_root_hash}")
-
-    write_pcr_measurements(
-        vm_image_output_dir / "disk.raw",
-        disk_pcrs_path,
-        "azure-snp",
-    )
-    pcr4 = load_pcr4_measurement(disk_pcrs_path)
-    if pcr4 != selected_os["entry"]["pcr4"]:
-        raise DeployerException("Packaged VM PCR4 differs from selected OS release")
-    write_json(vm_image_output_dir / "os-release-selection.json", selected_os)
-    log.info(f"Azure SNP PCR4 measurement: {pcr4}")
-
-    policy_template = resolve_policy_template(Path.cwd(), vm_image_output_dir / POLICY_FILE)
-    write_os_security_files(
-        vm_image_output_dir,
-        disk_pcrs_path,
-        policy_template,
-    )
-    write_app_metadata(vm_image_output_dir, shipped_metadata)
-    write_tls_mode(vm_image_output_dir, tls_mode)
-    snapshot = pack_validation.make_snapshot(
-        app_dir_path, (vm_image_output_dir / APP_METADATA_FILE).read_bytes(), tls_mode,
-        guest_attestation_image, application_root_hash, pcr4, selected_os,
-        validation["profile"], source_record=validation["source"],
-    )
-    snapshot["registration_preflight"] = registration_preflight
-    snapshot_path = vm_image_output_dir / pack_validation.SNAPSHOT_FILE
-    write_json(snapshot_path, snapshot)
-    snapshot_path.chmod(0o600)
-    log.info(color_text(
-        f" ✓ Wrote metadata, TLS mode, policy template, application root hash, and PCR measurements to {DAPP_OUTPUT_DIR}/", COLOR_GREEN))
-
-    print_phase("VHD CONVERSION", 5, 6)
-
-    deployment_root = Path.cwd() / "cli"
-    print_tee_step("Converting the deployable VM image to an Azure-compatible VHD...")
-    resize_azure_disk(deployment_root, vm_image_output_dir)
+        provenance.emit_deployable_vm(
+            repo, vm_image_output_dir, evidence, build_source, selected_os,
+            (vm_image_output_dir / AZURE_VHD_SOURCE_RAW_HASH_FILE).read_text().strip(),
+            (vm_image_output_dir / AZURE_VHD_HASH_FILE).read_text().strip(),
+        )
 
     print_phase("PUBLISH & COMPLETE", 6, 6)
 

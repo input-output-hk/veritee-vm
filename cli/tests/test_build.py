@@ -46,6 +46,7 @@ class NativeBuildTests(unittest.TestCase):
                          "rootfs/mkosi.extra/opt/new-service/payload"):
                 (project / name).write_text("fixture\n")
             (project / "rootfs/mkosi.postinst.j2").chmod(0o755)
+            (source / "docker-apt-lock.json").write_text('{"packages":[]}\n')
             renderer = tools / "render_template"
             renderer.write_text('#!/bin/sh\ncat "$2" > "${2%.j2}"\n')
             renderer.chmod(0o755)
@@ -71,13 +72,17 @@ printf manifest > image.manifest
             script = script.replace("/workdir", str(workspace))
             environment = {**os.environ, "OS_CONFIG": "config-azure.yaml", "ATTESTATION_MODE": "raw-sev-snp",
                            "ALLOW_UNBOUND_ATTESTATION": "false", "OUTPUT_UID": str(os.getuid()),
-                           "OUTPUT_GID": str(os.getgid())}
+                           "OUTPUT_GID": str(os.getgid()), "CAPTURE_PROVENANCE": "1",
+                           "SOURCE_DATE_EPOCH": "946684800", "TZ": "UTC"}
             result = subprocess.run(["bash", "-c", script], cwd=workspace, env=environment,
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             expected = {"disk.raw": b"rootfs", "disk.manifest": b"manifest",
                         "initrd_image.cpio.zst": b"initrd", "initrd.manifest": b"manifest"}
             self.assertEqual({p.name: p.read_bytes() for p in (workspace / "out").iterdir()}, expected)
+            rendered = workspace / "evidence/rendered"
+            for name in ("initrd/mkosi.conf", "rootfs/mkosi.conf", "rootfs/mkosi.postinst"):
+                self.assertEqual((rendered / name).read_bytes(), b"fixture\n")
 
     def test_warden_routes_buildkit_through_the_builder_network(self):
         compose = yaml.safe_load((ROOT / "examples/warden/run.d/docker-compose.yml").read_text())

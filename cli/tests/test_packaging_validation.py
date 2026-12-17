@@ -348,14 +348,17 @@ class PackagingValidationTests(unittest.TestCase):
             staged = Path(command[command.index("--app-dir") + 1])
             self.assertFalse((staged / "run.d/certs").exists())
             output = self.directory / cli.DAPP_OUTPUT_DIR
-            output.mkdir()
+            output.mkdir(exist_ok=True)
             (output / "pcrs.json").write_text(json.dumps({"application_root_hash": "c" * 64, "measurements": {"4": "d" * 64}}))
+            (output / cli.AZURE_VHD_SOURCE_RAW_HASH_FILE).write_text("1" * 64)
+            (output / cli.AZURE_VHD_HASH_FILE).write_text("2" * 64)
             return "fixture build output"
         with ExitStack() as patches:
             patches.enter_context(mock.patch.object(cli, "repo_root_from_cwd", return_value=self.directory))
             network = patches.enter_context(mock.patch.object(cli.requests, "get", side_effect=AssertionError("no extra Warden validation calls")))
             patches.enter_context(mock.patch.object(cli.os_release, "resolve_selection", side_effect=lambda *a, **k: events.append("os") or selected))
             patches.enter_context(mock.patch.object(cli.os_release, "pull_selected", side_effect=lambda *a: events.append("pull")))
+            patches.enter_context(mock.patch.object(cli.provenance, "emit_deployable_vm"))
             patches.enter_context(mock.patch.object(cli, "require_acr_name", return_value="fixture"))
             patches.enter_context(mock.patch.object(cli, "get_acr_access_token", return_value="fixture-token"))
             patches.enter_context(mock.patch.object(cli, "preflight_check_build_inputs"))

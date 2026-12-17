@@ -12,6 +12,13 @@ if [[ "$ALLOW_UNBOUND_ATTESTATION" == true && "$OS_CONFIG" != config-azure.debug
     exit 2
 fi
 cp -a /src/project/. .
+if [[ "${CAPTURE_PROVENANCE:-}" == 1 ]]; then
+    mkdir -p /workdir/evidence
+    printf '{"SOURCE_DATE_EPOCH":"%s","TZ":"%s"}\n' "$SOURCE_DATE_EPOCH" "$TZ" > /workdir/evidence/build-environment.json
+    LC_ALL=C dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n' \
+        | LC_ALL=C sort > /workdir/evidence/builder.packages.tsv
+    cp /src/docker-apt-lock.json /workdir/evidence/
+fi
 for phase in initrd rootfs; do
     (
         cd "$phase"
@@ -20,6 +27,12 @@ for phase in initrd rootfs; do
             chmod --reference="$template" "${template%.j2}"
             rm "$template"
         done < <(find . -type f -name '*.j2' -print0)
+        if [[ "${CAPTURE_PROVENANCE:-}" == 1 ]]; then
+            for path in mkosi.conf mkosi.postinst mkosi.repart/* mkosi.pkgmngr/etc/apt/sources.list; do
+                [[ -f "$path" ]] || continue
+                install -D -m 0644 "$path" "/workdir/evidence/rendered/$phase/$path"
+            done
+        fi
         /root/.local/bin/mkosi --debug
     )
 done

@@ -1,0 +1,10 @@
+check-for-app-update: false
+enrich: []
+golang:
+  search-local-mod-cache-licenses: false
+  search-local-vendor-licenses: false
+  search-remote-licenses: false
+  use-packages-lib: false
+java:
+  use-network: false
+  use-maven-local-repository: false

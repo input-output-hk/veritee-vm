@@ -92,6 +92,7 @@ def record_build(repository, output, source, command, mode):
     if command[:4] == ["python3", "-m", "veritee.build", "azure-snp-base"]:
         record["dockerfile_sha256"] = digest((Path(repository) / "build/Dockerfile").read_bytes())
     (Path(output) / "os-build.json").write_text(canonical(record), encoding="utf-8")
+    return record
 
 
 def create_manifest(input_dir, release_id, version, reference, source_repository):
@@ -318,6 +319,8 @@ def verify_acceptance_evidence(selected):
 
 
 def pull_selected(selected, output):
+    from .provenance import invalidate_on_disk_change, locked_output
+
     manifest = read_json(selected["manifest"])
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -330,11 +333,12 @@ def pull_selected(selected, output):
     with tempfile.TemporaryDirectory(prefix="veritee-os-", dir=output.parent) as temp:
         maximum = sum(int(item["size"]) for item in manifest["artifacts"])
         fetch_carrier(manifest, Path(temp) / "files", maximum + 64 * 1024 * 1024, maximum, timeout)
-        output.mkdir(exist_ok=True)
-        for item in manifest["artifacts"]:
-            os.replace(Path(temp) / "files" / item["name"], output / item["name"])
-        verify_files(manifest, output)
-        (output / "os-release-selection.json").write_text(canonical(selected), encoding="utf-8")
+        with locked_output(output):
+            invalidate_on_disk_change(output, selected["entry"]["raw_disk_sha256"])
+            for item in manifest["artifacts"]:
+                os.replace(Path(temp) / "files" / item["name"], output / item["name"])
+            verify_files(manifest, output)
+            (output / "os-release-selection.json").write_text(canonical(selected), encoding="utf-8")
 
 
 @commands.command("keygen")

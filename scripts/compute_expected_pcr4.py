@@ -8,6 +8,7 @@ import hashlib
 import logging
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import subprocess
 from contextlib import contextmanager
@@ -164,7 +165,42 @@ TARGET_FIXED_PCRS = {
 }
 
 
-def compute_golden_pcr4(path_to_os_disk_image_file: str, target: Target):
+def write_boot_evidence(disk, uki, output, events):
+    """Keep the UKI section identities and actual command line used for this PCR4."""
+    uki = Path(uki)
+    sections = {}
+    with tempfile.TemporaryDirectory() as directory:
+        for section in (".cmdline", ".initrd", ".linux"):
+            path = Path(directory) / section
+            run_command("objcopy", "-O", "binary", "-j", section, str(uki), str(path))
+            sections[section] = hashlib.sha256(path.read_bytes()).hexdigest()
+        command_line = (Path(directory) / ".cmdline").read_bytes().rstrip(b"\x00").decode("utf-8")
+    roots = re.findall(r"(?:^|\s)roothash=([0-9a-f]{64})(?=\s|$)", command_line)
+    if len(roots) != 1:
+        raise RuntimeError("UKI must contain exactly one OS verity root")
+    table = json.loads(run_command("sfdisk", "--json", disk))["partitiontable"]
+    sector_size = table["sectorsize"]
+    output.write_text(json.dumps({
+        "path": "EFI/BOOT/BOOTX64.EFI",
+        "file_sha256": hashlib.sha256(uki.read_bytes()).hexdigest(),
+        "authenticode_sha256": events[-1].hex(),
+        "sections": sections,
+        "command_line": command_line,
+        "os_root_verity_hash": roots[0],
+        "partitions": [
+            {"offset": part["start"] * sector_size, "size": part["size"] * sector_size,
+             "label": part.get("name", ""), "type": part["type"], "uuid": part["uuid"]}
+            for part in table["partitions"]
+        ],
+        "pcr4_event_digests": [event.hex() for event in events],
+        "pe_hash_tool": {
+            "name": "pesign",
+            "sha256": hashlib.sha256(Path(shutil.which("pesign")).read_bytes()).hexdigest(),
+        },
+    }), encoding="utf-8")
+
+
+def compute_golden_pcr4(path_to_os_disk_image_file: str, target: Target, *, boot_evidence=None):
     """
     Compute golden measurement for PCR4
 
@@ -177,6 +213,14 @@ def compute_golden_pcr4(path_to_os_disk_image_file: str, target: Target):
         if target is not Target.AZURE_CVM:
             with extract_kernel_from_uki_to_file(path_to_uki) as kernel_file:
                 hash_kernel = compute_authenticode_hash_efi(kernel_file.name)
+        else:
+            events = (
+                ev_efi_action("Calling EFI Application from Boot Option"),
+                ev_separator_pcr256(),
+                hash_uki,
+            )
+            if boot_evidence is not None:
+                write_boot_evidence(path_to_os_disk_image_file, path_to_uki, boot_evidence, events)
 
     match target:
         case Target.AZURE_TRUSTED_LAUNCH:
@@ -191,18 +235,13 @@ def compute_golden_pcr4(path_to_os_disk_image_file: str, target: Target):
                 hash_kernel
             ])
         case Target.AZURE_CVM:
-            golden_pcr4 = simulate_pcr_extend([
-                ev_efi_action("Calling EFI Application from Boot Option"), # 3d6772b4f84ed47595d72a2c4c5ffd15f5bb72c7507fe26f2aaee2c69d5633ba
-                ev_separator_pcr256(), # df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119
-                # EV_EFI_BOOT_SERVICES_APPLICATION with SHA256 authenticode of the UKI PE
-                hash_uki, 
-            ])
+            golden_pcr4 = simulate_pcr_extend(events)
     return golden_pcr4
 
 
-def compute_golden_measurements(path_to_os_disk_image_file: str, target: Target):
+def compute_golden_measurements(path_to_os_disk_image_file: str, target: Target, *, boot_evidence=None):
     measurements = dict(TARGET_FIXED_PCRS[target])
-    measurements[4] = compute_golden_pcr4(path_to_os_disk_image_file, target).hex()
+    measurements[4] = compute_golden_pcr4(path_to_os_disk_image_file, target, boot_evidence=boot_evidence).hex()
 
     return {"measurements": measurements}
 
@@ -237,15 +276,18 @@ def main():
         type=Path,
         help="Write full measurements JSON to this path. If omitted, only PCR4 is printed.",
     )
+    parser.add_argument("--boot-evidence", type=Path, help="Record UKI evidence for the Azure CVM profile")
     args = parser.parse_args()
+    if args.boot_evidence is not None and args.target is not Target.AZURE_CVM:
+        parser.error("--boot-evidence requires the Azure CVM profile")
 
     try:
         if args.output is None:
-            print(compute_golden_pcr4(args.disk, args.target).hex())
+            print(compute_golden_pcr4(args.disk, args.target, boot_evidence=args.boot_evidence).hex())
             return
 
         args.output.write_text(
-            json.dumps(compute_golden_measurements(args.disk, args.target), indent=4) + "\n"
+            json.dumps(compute_golden_measurements(args.disk, args.target, boot_evidence=args.boot_evidence), indent=4) + "\n"
         )
     except RuntimeError as exc:
         parser.exit(1, f"error: {exc}\n")

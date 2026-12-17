@@ -130,7 +130,7 @@ def registry_config(registry='', token=''):
         yield Path(directory)
 
 
-def run(command, *, repo, verbose=False, registry='', token=''):
+def run(command, *, repo, verbose=False, registry='', token='', evidence_dir=None):
     """Run only the fixed recipes represented by CLI-generated commands."""
     import argparse
     parser = argparse.ArgumentParser(prog='veritee-build')
@@ -163,6 +163,8 @@ def run(command, *, repo, verbose=False, registry='', token=''):
             environment[key] = environment['VERITEE_BUILD_NO_PROXY']
     builder, network = ensure_builder(repo, environment, verbose)
     target = 'azure-snp-os-builder' if args.action == 'azure-snp-base' else 'app-disk-builder'
+    if args.action == 'extend' and evidence_dir is not None:
+        target = 'deployable-vm-builder'
     # Names belong to this invocation. Concurrent callers cannot retag or
     # remove one another's builder images and runtime containers.
     identifier = uuid.uuid4().hex
@@ -202,6 +204,9 @@ def run(command, *, repo, verbose=False, registry='', token=''):
             for key in PROXY_ENV:
                 if environment.get(key):
                     run_command += ['--env', key]
+            if evidence_dir is not None:
+                (workspace / 'evidence').mkdir(mode=0o700)
+                run_command += ['--env', 'CAPTURE_PROVENANCE=1']
             if args.action == 'azure-snp-base':
                 run_command += ['--env', 'OS_CONFIG=' + args.os_config,
                                 '--env', 'ATTESTATION_MODE=' + args.attestation_mode,
@@ -219,8 +224,29 @@ def run(command, *, repo, verbose=False, registry='', token=''):
                 if args.action == 'extend':
                     _command(['cp', '--sparse=always', str(repo / 'local-base-os/disk.raw'),
                               str(workspace / 'inputs/os.raw')], cwd=repo, env=environment, verbose=False)
+                    if evidence_dir is not None:
+                        from .provenance import capture_prepared_inputs
+                        capture_prepared_inputs(workspace / 'inputs', evidence_dir)
             run_command += [image]
             transcript += _command(run_command, cwd=repo, env=environment, verbose=verbose)
+            if evidence_dir is not None:
+                shutil.copytree(workspace / 'evidence', evidence_dir, dirs_exist_ok=True)
+                arguments = (
+                    {'OS_CONFIG': args.os_config, 'ATTESTATION_MODE': args.attestation_mode,
+                     'ALLOW_UNBOUND_ATTESTATION': args.allow_unbound_attestation}
+                    if args.action == 'azure-snp-base' else
+                    {'VERITEE_TLS_MODE': args.tls_mode, 'PERSIST_SIZE': args.persist_size}
+                )
+                (evidence_dir / 'recipe.json').write_text(json.dumps({
+                    'action': args.action, 'docker_target': target, 'platform': 'linux/amd64',
+                    'buildkit_image': BUILDKIT_IMAGE, 'arguments': arguments,
+                }))
+                (evidence_dir / 'host-tools.json').write_text(json.dumps({
+                    'docker': _command(['docker', 'version', '--format', '{{.Client.Version}} {{.Server.Version}}'],
+                                       cwd=repo, env=environment, verbose=False).strip(),
+                    'buildx': _command(['docker', 'buildx', 'version'],
+                                       cwd=repo, env=environment, verbose=False).strip(),
+                }))
             for artifact in (workspace / 'out').iterdir():
                 _command(['cp', '--sparse=always', str(artifact), str(output / artifact.name)],
                          cwd=repo, env=environment, verbose=False)
