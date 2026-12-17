@@ -36,7 +36,7 @@ def application_command(action, *, app_dir, image, guest_image, tls_mode, persis
 
 def check_inputs(repo, action, app_dir=None):
     repo = Path(repo).resolve()
-    required = ['build/Dockerfile', 'update_systemd.sh', 'veritee-os/docker-apt/verify.py']
+    required = ['build/Dockerfile', 'scripts/install-systemd-packages.sh', 'veritee-os/docker-apt/verify.py']
     if action == 'azure-snp-base':
         required += ['build/azure-snp-os.sh', 'veritee-os/config-azure.yaml',
                      'veritee-os/config-azure.debug.yaml', 'server/azure_attestation_server/Cargo.lock',

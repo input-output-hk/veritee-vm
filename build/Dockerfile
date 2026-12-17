@@ -51,8 +51,8 @@ RUN apt-get install --assume-yes --no-install-recommends \
     systemd-container=257.9-1~deb13u1 \
     xfsprogs=6.13.0-2+b1 \
     zypper=1.14.89-1
-COPY update_systemd.sh .
-RUN bash update_systemd.sh
+COPY scripts/install-systemd-packages.sh .
+RUN bash install-systemd-packages.sh
 
 # ubuntu:resolute-20260421
 FROM ubuntu@sha256:d31acef2a964b6df1f2b7e20a1525c4f2378024e087a4f8a8a9a4247e6a79573 AS guest-rust-builder

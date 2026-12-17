@@ -69,12 +69,9 @@ pub fn create_ephemeral_key(
         .with_exponent(RsaExponent::ZERO_EXPONENT)
         .build()?;
     // Set the alg to TPM2_ALG_NULL so the caller can specify the alg such as TPM2_ALG_OAEP or TPM2_ALG_RSAES
-    // .with_scheme(Null)
 
     let auth_policy = get_ephemeral_key_policy_digest(ctx, pcr_digest, pcr_selection)?;
-    // .with_symmetric(S)
 
-    //println!("begin public template");
     let public_template = Public::builder()
         .with_object_attributes(obj_attributes)
         .with_public_algorithm(tss_esapi::interface_types::algorithm::PublicAlgorithm::Rsa)
@@ -83,9 +80,7 @@ pub fn create_ephemeral_key(
         .with_rsa_parameters(rsa_params)
         .with_auth_policy(auth_policy)
         .build()?;
-    //println!("end public template");
 
-    // ctx
     let primary_creation_res = ctx.execute_with_nullauth_session(|ctx| {
         anyhow::Ok(
             ctx.create_primary(Hierarchy::Null, public_template, None, None, None, None)
@@ -119,7 +114,6 @@ fn get_ephemeral_key_policy_digest(
     pcr_digest: &tss_esapi::structures::Digest,
     pcr_selection: &tss_esapi::structures::PcrSelectionList,
 ) -> anyhow::Result<Digest> {
-    //println!("begin");
     let auth_session = ctx
         .start_auth_session(
             None,
@@ -130,8 +124,6 @@ fn get_ephemeral_key_policy_digest(
             HashingAlgorithm::Sha256,
         )?
         .context("Empty Session")?;
-
-    //println!("end");
 
     let AuthSession::PolicySession(session) = auth_session else {
         bail!("Bad session type");

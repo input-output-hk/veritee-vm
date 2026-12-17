@@ -74,18 +74,6 @@ pub struct Quote {
 }
 
 impl Quote {
-    /// Retrieve sha256 PCR values from a Quote
-    //pub fn pcrs_sha256(&self) -> impl Iterator<Item = &[u8; 32]> {
-    //    self.pcrs.iter()
-    //}
-
-    /// Extract nonce from a Quote
-    //pub fn nonce(&self) -> Result<Vec<u8>, QuoteError> {
-    //    let attest = Attest::unmarshall(&self.message)?;
-    //    let nonce = attest.extra_data().to_vec();
-    //    Ok(nonce)
-    //}
-
     pub fn pcr_data(&self) -> PcrData {
         self.pcr_data.clone()
     }
@@ -138,7 +126,6 @@ pub fn get_quote(data: &[u8]) -> Result<Quote, QuoteError> {
         return Err(QuoteError::WrongSignature);
     };
     let signature = rsa_sig.signature().to_vec();
-    // let signature = signature.clone().marshall()?;
     let message = attest.marshall()?;
 
     context.clear_sessions();
@@ -185,7 +172,6 @@ pub struct HclReport {
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum ReportType {
-    // Tdx,
     Snp,
 }
 
@@ -233,31 +219,16 @@ use memoffset::offset_of;
 
 use std::mem::size_of;
 use std::ops::Range;
-// use thiserror::Error;
 
-//const HCL_AKPUB_KEY_ID: &str = "HCLAkPub";
 // SNP AttestationReport binary format size as defined by the AMD SNP Firmware ABI.
 // SEV v7's Rust struct is no longer a reliable stand-in for this wire-format size.
 const SNP_REPORT_SIZE: usize = 1184;
-//const fn max(a: usize, b: usize) -> usize {
-//    if a > b {
-//        return a;
-//    }
-//    b
-//}
 const SNP_REPORT_TYPE: u32 = 2;
-//const TDX_REPORT_TYPE: u32 = 4;
 const HW_REPORT_OFFSET: usize = offset_of!(AttestationReport, hw_report);
 const fn report_range(report_size: usize) -> Range<usize> {
     HW_REPORT_OFFSET..(HW_REPORT_OFFSET + report_size)
 }
-// const TD_REPORT_RANGE: Range<usize> = report_range(TD_REPORT_SIZE);
 const SNP_REPORT_RANGE: Range<usize> = report_range(SNP_REPORT_SIZE);
-
-//pub enum HwReport {
-//    // Tdx(TdReport),
-//    Snp(SnpReport),
-//}
 
 impl HclReport {
     /// Parse a HCL report from a byte slice.
@@ -275,7 +246,6 @@ impl HclReport {
         }
 
         let report_type = match attestation_report.hcl_data.report_type {
-            // TDX_REPORT_TYPE => ReportType::Tdx,
             SNP_REPORT_TYPE => ReportType::Snp,
             _ => return Err(HclError::InvalidReportType),
         };
@@ -287,11 +257,6 @@ impl HclReport {
         };
         Ok(report)
     }
-
-    /// Get the type of the nested hardware report
-    //pub fn report_type(&self) -> ReportType {
-    //    self.report_type
-    //}
 
     pub fn report_slice(&self) -> &[u8] {
         match self.report_type {

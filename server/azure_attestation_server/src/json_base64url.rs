@@ -20,7 +20,6 @@ where
     D: Deserializer<'de>,
 {
     let j = String::deserialize(deserializer)?;
-    // let b64_string:String = serde_json::from_str(&j).map_err(de::Error::custom)?;
     let t_json = BASE64_URL_SAFE_NO_PAD
         .decode(j)
         .map_err(de::Error::custom)?;
