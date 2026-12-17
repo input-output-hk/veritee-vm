@@ -36,6 +36,15 @@ pub struct EnclavePending {
     transcript: [u8; 32],
 }
 
+impl EnclavePending {
+    /// Handshake transcript hash. The epoch key signs this value, and HPKE uses
+    /// it as `info`, so the record keys are bound to it. This is the session
+    /// binding a Vault compares with the binding named by a Warden verdict.
+    pub fn transcript(&self) -> [u8; 32] {
+        self.transcript
+    }
+}
+
 /// Derive the two directional record keys from an established HPKE context.
 /// Works for both the sender (`AeadCtxS`) and receiver (`AeadCtxR`) contexts,
 /// which export identical secrets for identical exporter info.
