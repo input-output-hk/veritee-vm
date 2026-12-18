@@ -22,9 +22,9 @@ A file named `36.feature.md` links to PR #36. Fragment types are `security`,
 `+rebuild.change.md` for a note without a pull request. Both use the same
 Towncrier template and have their own changelog.
 
-Prepare the changelog before building the release. Run these commands in the
-CLI virtual environment. Replace `os 0.7.2` with `cli 0.2.1` for a CLI
-release. CLI preparation uses Poetry to update `cli/pyproject.toml`.
+Prepare the changelog in the CLI virtual environment. Replace `os 0.7.2`
+with `cli 0.2.1` for a CLI release. CLI preparation uses Poetry to update
+`cli/pyproject.toml`.
 
 ```bash
 python -m pip install -r scripts/release-requirements.txt
@@ -32,24 +32,27 @@ python scripts/release.py prepare os 0.7.2 --draft
 python scripts/release.py prepare os 0.7.2
 ```
 
-Commit the prepared changes. For an OS release, build from that clean
-commit, publish the image, sign its manifest, and wait for Warden's
-on-chain confirmation as described below. Boot a CVM from the approved
-image and check the app and fresh attestation before publishing.
+Commit the prepared changes and merge them into `staging`. For an OS release,
+build from a clean source commit, publish the image, sign its manifest, and
+wait for Warden's on-chain confirmation as described below. Boot a CVM from
+the approved image and check the app and fresh attestation before publishing.
 
-Run Release Veritee from the prepared ref. Select the target and enter the
-version. For `os`, enter the confirmed
-manifest SHA-256. The workflow uses staging Warden by default. Set the
+Run Release Veritee from the protected `staging` branch. Select the target and
+enter the version. For `os`, enter the confirmed manifest SHA-256. The workflow
+uses staging Warden by default. Set the
 `VERITEE_RELEASE_WARDEN_URL` repository variable when releases use a different
 Warden. [Release workflow](../.github/workflows/release.yml)
 
 - CLI releases use `cli-v<version>` tags and attach the wheel and source
-  distribution built from that commit.
-- OS releases use `v<version>` tags and attach the approved manifest. The
-  source commit and tree in the manifest must match the selected ref.
+  distribution built from the commit used for the changelog.
+- OS releases read the changelog from the dispatched commit and attach the
+  approved manifest. The `v<version>` tag points to the source commit in that
+  manifest. An existing tag must already point there. This lets you fix release
+  notes before publication without rebuilding the image.
 
-For local publication, authenticate GitHub CLI and use the same release
-script. For an OS release, use the Veritee CLI on `PATH` and set
+For local publication, authenticate GitHub CLI and run the same release
+script from a checkout of `staging`. For an OS release, fetch the Git history
+containing the build commit, put the Veritee CLI on `PATH` and set
 `VERITEE_WARDEN_URL` to the Warden that approved the manifest. Add
 `--dry-run` to verify the inputs and preview the GitHub release notes.
 
@@ -58,8 +61,8 @@ python scripts/release.py publish cli 0.2.1
 python scripts/release.py publish os 0.7.2 --os-key "$OS_KEY"
 ```
 
-Rerun the same release from the same commit to resume a matching tag and
-draft after an interruption.
+Rerun the release with the same notes and source commit to resume a matching
+tag and draft after an interruption.
 
 ## Release Producer
 

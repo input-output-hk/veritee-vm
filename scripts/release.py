@@ -78,7 +78,7 @@ def source_tag(tag, commit, title):
             command("git", "tag", "-a", tag, commit, "-m", title)
         command(*git_remote, "push", remote, f"{ref}:{ref}")
         if published_commit() != commit:
-            raise ValueError(f"{tag} did not resolve to the OS source commit on GitHub")
+            raise ValueError(f"{tag} did not resolve to the verified source commit on GitHub")
 
 
 def release_info(tag):
@@ -124,7 +124,7 @@ def github_release(tag, title, notes, assets, staging):
     print(info["html_url"])
 
 
-def os_release(version, commit, key, staging):
+def os_release(version, key, staging):
     if not key or not re.fullmatch(r"[a-f0-9]{64}", key):
         raise ValueError("Pass the confirmed OS manifest SHA-256 with --os-key")
     selection_path = staging / "selection.json"
@@ -135,14 +135,21 @@ def os_release(version, commit, key, staging):
     if selection["chain_status"] != "confirmed" or hashlib.sha256(manifest_bytes).hexdigest() != key:
         raise ValueError("Warden has not confirmed the requested OS manifest")
     manifest = json.loads(manifest_bytes)
-    tree = command("git", "rev-parse", f"{commit}^{{tree}}", capture_output=True).stdout.strip()
-    source = {"repository": REPO_URL, "commit": commit, "tree": tree, "modified": False}
-    if manifest["release_version"] != version or manifest["source"] != source:
-        raise ValueError("The approved OS manifest must match the requested version and source checkout")
+    if manifest["release_version"] != version:
+        raise ValueError("The approved OS manifest must match the requested version")
+    source = manifest["source"]
+    commit = source["commit"]
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("The approved OS manifest must name a full Git commit")
+    verified_commit, tree = command(
+        "git", "rev-parse", f"{commit}^{{commit}}", f"{commit}^{{tree}}", capture_output=True,
+    ).stdout.splitlines()
+    if source != {"repository": REPO_URL, "commit": verified_commit, "tree": tree, "modified": False}:
+        raise ValueError("The approved OS manifest must match a clean Veritee source commit and tree")
     output = staging / "os-release-manifest.json"
     output.write_bytes(manifest_bytes)
     reference = manifest["publication"]["reference"]
-    return [output], f"\n\n### OS image\n\n`{reference}`\n\nManifest SHA-256 `{key}`"
+    return commit, [output], f"\n\n### OS image\n\n`{reference}`\n\nManifest SHA-256 `{key}`"
 
 
 def cli_release(version, commit, staging):
@@ -169,9 +176,9 @@ def cli_release(version, commit, staging):
 
 
 def publish(target, version, os_key, dry_run):
-    commit = command("git", "rev-parse", "HEAD", capture_output=True).stdout.strip()
+    notes_commit = command("git", "rev-parse", "HEAD", capture_output=True).stdout.strip()
     changelog_path = (PROJECTS[target] / "CHANGELOG.md").relative_to(ROOT)
-    changelog = command("git", "show", f"{commit}:{changelog_path.as_posix()}", capture_output=True).stdout
+    changelog = command("git", "show", f"{notes_commit}:{changelog_path.as_posix()}", capture_output=True).stdout
     heading = f"v{version}"
     notes = changelog_notes(changelog, heading)
     tag = f"cli-{heading}" if target == "cli" else heading
@@ -180,8 +187,9 @@ def publish(target, version, os_key, dry_run):
     with tempfile.TemporaryDirectory(prefix="veritee-release-") as directory:
         staging = Path(directory)
         if target == "os":
-            assets, details = os_release(version, commit, os_key, staging)
+            commit, assets, details = os_release(version, os_key, staging)
         else:
+            commit = notes_commit
             assets, details = cli_release(version, commit, staging)
         notes += f"\n\nSource commit `{commit}`{details}"
         if dry_run:
