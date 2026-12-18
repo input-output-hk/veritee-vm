@@ -1,9 +1,9 @@
 {
     "name": "UmbraDB (preview)",
     "description": "UmbraDB Midnight preview indexer, seeded from a snapshot. Persisted data is not attested; chain data trusts the upstream node.",
-    "app_container_image": "ghcr.io/midnightntwrk/umbradb-veritee@sha256:97af8667cc201c026558f8237f39777c5829982a5697a299d4b81fa1262ba29c",
-    "base_os_image": "temenostest.azurecr.io/veritee/base-os:0.5.4-raw-sev-snp@sha256:a22a65355298a9f3d6dabbc677e10761476e4a68cd0a274abe0910a2e671cda4",
-    "base_os_version": "0.5.4-raw-sev-snp",
+    "app_container_image": "ghcr.io/midnightntwrk/umbradb-veritee@sha256:b6fd6d4027506befc5f2d1124b870713702ea0eca476b53edce8180d31a531df",
+    "base_os_image": "temenostest.azurecr.io/veritee/base-os@sha256:3125249aea7520d7edfb3be969958e16b3629ad6db54b9fe3a2041bf81912071",
+    "base_os_version": "0.7.1",
     "persist_size": "16G",
     "proxy_allowed_paths": [
         "/holdings-rest-api/v1/sources",

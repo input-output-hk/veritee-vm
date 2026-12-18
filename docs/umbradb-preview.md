@@ -28,12 +28,11 @@ must use the same `--app-dir` as packaging.
 - **`rpc-forwarder`** is the same adapter as the indexer project's, for `rpc.preview.midnight.network`. UmbraDB's
   WebSocket client does not use a proxy, so the forwarder answers for the node's name on the internal app network
   and tunnels through the measured egress proxy. TLS still ends at the node.
-- **`snapshot-restore`** gives a new database the newest preview snapshot from the umbradb host. It runs the image's
-  `restore-snapshot.mjs` once per boot (see "Starting from a snapshot" below).
-- **`app`** waits for `snapshot-restore`'s done file and PostgreSQL's socket, then runs `umbradb run` through the
-  image's `start.sh`, which first exports the database's history so a new image continues the existing database. `depends_on` orders only `docker compose up`.
-  After a reboot, Docker restarts `db` and `app` together, and UmbraDB refuses and stays refused (by design) when its
-  database is not there yet.
+- **`app`** first gives a new database the newest preview snapshot from the umbradb host, with the image's
+  `restore-snapshot.mjs` (see "Starting from a snapshot" below). It then waits for PostgreSQL's socket and runs
+  `umbradb run` through the image's `start.sh`, which first exports the database's history so a new image continues the
+  existing database. `depends_on` orders only `docker compose up`. After a reboot, Docker restarts `db` and `app`
+  together, and UmbraDB refuses and stays refused (by design) when its database is not there yet.
 - **`caddy`** serves the module API at `/`, with Swagger UI at `/docs`, and the admin endpoints (`/status`,
   `/health/*`) at `/admin/`. `/admin/config` answers 404, as on the umbradb team's own host. The attested proxy
   reaches the API through Caddy's loopback port 8080.
@@ -74,7 +73,7 @@ Both `db` and `app` have a 60-second stop grace period, so the height in progres
    The test replaces only what needs the VM:
    - a scratch directory stands in for the persistent disk;
    - `egress-proxy.py` stands in for the egress proxy and allows only `metadata.json`'s `outbound`. It is the only
-     container with internet access: `snapshot-restore` and `rpc-forwarder` have no DNS or route out, as on the VM;
+     container with internet access: `app` and `rpc-forwarder` have no DNS or route out, as on the VM;
    - Python stands in for the guest-attestation image under the forwarder;
    - guest-attestation itself does not run.
 
@@ -95,18 +94,18 @@ A new deployment's database starts from the umbradb host's newest preview snapsh
 `restore-snapshot.mjs` (documented in the umbradb repository's `deploy/veritee/README.md`) does the work:
 
 1. `persist-init` creates `/mnt/persist/umbradb/snapshot`, owned by uid 10001.
-2. `snapshot-restore` leaves a database that is not empty as it is. Otherwise it reads
+2. `app` runs the script while `done` is not there. It leaves a database that is not empty as it is. Otherwise it reads
    `https://snapshots.umbradb.zkdojo.com/snapshots.json` and downloads the file through the measured egress proxy;
    the index's links are signed and expire, so the file is not pinned. It decompresses the file as it arrives, checks
    the download's SHA-256 against the index's, and runs `umbradb restore`. The restore checks the chain's identity, the
    block at the snapshot's height and the ledger state root against the node.
-3. It writes `done` in that directory, whatever the outcome. `app` waits for it. Every outcome but `restored` leaves
-   the database empty, so `app` syncs from 0. A reboot during the restore rolls the transaction back and leaves no
-   `done` file. The next boot's `docker compose up` runs it again.
+3. It writes `done` in that directory, whatever the outcome, and `app` goes on to `umbradb run`. Every outcome but
+   `restored` leaves the database empty, so UmbraDB syncs from 0. A reboot or stop during the restore rolls the
+   transaction back and leaves no `done` file, and the next start of `app` runs the script again.
 
-`app` does not `depends_on` the restore: `docker compose up -d` would then block the guest's run hook for the whole
-restore. The two snapshot hosts are in `metadata.json`'s `outbound`; `snapshot-restore` sets `HTTPS_PROXY` and
-`egress-proxy` itself, because the guest adds them only to `app`.
+The restore is part of `app`, not a service of its own, because the guest gives only `app` the egress proxy's settings.
+`docker compose up -d` does not wait for it. The API and the admin endpoints answer 502 until it is done. The two
+snapshot hosts are in `metadata.json`'s `outbound`.
 
 The image must load every module the snapshot's history names. Snapshot and image versions are coupled through that
 history: when the umbradb host adds a module, publish an image that loads it before the next deployment.
@@ -116,9 +115,7 @@ For preview, the download and decompression take about 20 s and the restore unde
 3 GB, and `app` then resumes from the snapshot's height with every module continuing its revisions. A rerun with
 `done` present does nothing; without `done`, on a database that is not empty, it writes `existing-database`.
 
-Preprod's snapshot is about 4.6 GB compressed and, at preview's ratio, about 33 GB decompressed. During its restore,
-that file and the restored database share the disk, so a Preprod project needs a `persist_size` of about 100G. This
-has not been measured.
+Preprod's larger snapshot is measured in [umbradb-preprod.md](umbradb-preprod.md).
 
 ## Readiness
 
