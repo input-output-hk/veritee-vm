@@ -1,0 +1,28 @@
+[tool.towncrier]
+name = ""
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+template = "../template.md"
+title_format = "## v{version} ({project_date})"
+issue_format = "[#{issue}](https://github.com/input-output-hk/veritee-vm/pull/{issue})"
+ignore = []
+
+[[tool.towncrier.type]]
+directory = "security"
+name = "Security"
+
+[[tool.towncrier.type]]
+directory = "feature"
+name = "Added"
+
+[[tool.towncrier.type]]
+directory = "change"
+name = "Changed"
+
+[[tool.towncrier.type]]
+directory = "fix"
+name = "Fixed"
+
+[[tool.towncrier.type]]
+directory = "removal"
+name = "Removed"
