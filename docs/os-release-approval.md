@@ -32,16 +32,17 @@ python scripts/release.py prepare os 0.7.2 --draft
 python scripts/release.py prepare os 0.7.2
 ```
 
-Commit the prepared changes and merge them into `staging`. For an OS release,
-build from a clean source commit, publish the image, sign its manifest, and
-wait for Warden's on-chain confirmation as described below. Boot a CVM from
-the approved image and check the app and fresh attestation before publishing.
+Commit the prepared changes and merge them into the branch you plan to release
+from. For an OS release, build from a clean source commit, publish the image,
+sign its manifest, and wait for Warden's on-chain confirmation as described
+below. Boot a CVM from the approved image and check the app and fresh attestation
+before publishing.
 
-Run Release Veritee from the protected `staging` branch. Select the target and
-enter the version. For `os`, enter the confirmed manifest SHA-256. The workflow
-uses staging Warden by default. Set the
-`VERITEE_RELEASE_WARDEN_URL` repository variable when releases use a different
-Warden. [Release workflow](../.github/workflows/release.yml)
+Run Release Veritee from `main` or `staging`. Select the target and enter the
+version. For `os`, enter the confirmed manifest SHA-256. The workflow uses
+staging Warden by default. Set the `VERITEE_RELEASE_WARDEN_URL` repository
+variable when releases use a different Warden.
+[Release workflow](../.github/workflows/release.yml)
 
 - CLI releases use `cli-v<version>` tags and attach the wheel and source
   distribution built from the commit used for the changelog.
@@ -50,8 +51,8 @@ Warden. [Release workflow](../.github/workflows/release.yml)
   manifest. An existing tag must already point there. This lets you fix release
   notes before publication without rebuilding the image.
 
-For local publication, authenticate GitHub CLI and run the same release
-script from a checkout of `staging`. For an OS release, fetch the Git history
+For local publication, authenticate GitHub CLI and run the same release script
+from a checkout of `main` or `staging`. For an OS release, fetch the Git history
 containing the build commit, put the Veritee CLI on `PATH` and set
 `VERITEE_WARDEN_URL` to the Warden that approved the manifest. Add
 `--dry-run` to verify the inputs and preview the GitHub release notes.
