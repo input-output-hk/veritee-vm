@@ -33,6 +33,10 @@
 //! Normal DApp 4xx/5xx responses stay inside that encrypted response and do not
 //! drop the attested session. Transport/protocol/AEAD failures still drop it.
 //!
+//! On the upstream hop the proxy sets [`SESSION_BINDING_HEADER`] to the
+//! standard Base64 encoding of the session transcript hash. The client does
+//! not send that header. An application that does not read it is unaffected.
+//!
 //! ## Concurrency
 //!
 //! Open → upstream await → seal must not interleave for the same `sid` (that
@@ -54,6 +58,8 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use crate::b64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use crate::b64::Engine;
 use akx::{SessionError, SessionStore};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -66,6 +72,12 @@ use serde::{Deserialize, Serialize};
 const MAX_PROXY_PATHS: usize = 64;
 const MAX_PROXY_PATH_BYTES: usize = 1024;
 const MAX_PROXY_POLICY_BYTES: u64 = 65536;
+
+/// Upstream header carrying the AKX session transcript hash, standard Base64.
+/// The proxy sets it from the established session. A client header of this
+/// name is rejected with the rest of the non-`Content-Type` allowlist, so the
+/// application sees the proxy's value.
+pub const SESSION_BINDING_HEADER: &str = "x-veritee-session-binding";
 
 /// Per-`sid` single-flight gates for [`post_proxy`].
 ///
@@ -160,10 +172,23 @@ impl DappUpstream {
     /// Forward the decrypted HTTP tunnel request to the DApp and return the
     /// response envelope. Non-2xx DApp responses are normal application
     /// responses and intentionally do not become proxy transport errors.
-    async fn forward(&self, request: TunnelRequest) -> Result<TunnelResponse, ProxyError> {
+    ///
+    /// `session_binding` is the transcript hash of the session the record
+    /// arrived on. It is attached as [`SESSION_BINDING_HEADER`] and is not
+    /// taken from the client.
+    async fn forward(
+        &self,
+        request: TunnelRequest,
+        session_binding: &[u8; 32],
+    ) -> Result<TunnelResponse, ProxyError> {
         let method = parse_method(&request.method)?;
         let url = self.target_url(&request.path, &request.query)?;
-        let headers = request_headers(&request.headers)?;
+        let mut headers = request_headers(&request.headers)?;
+        let binding = BASE64_STANDARD.encode(session_binding);
+        headers.insert(
+            HeaderName::from_static(SESSION_BINDING_HEADER),
+            HeaderValue::from_str(&binding).expect("session binding is standard base64"),
+        );
 
         let resp = self
             .client
@@ -298,8 +323,19 @@ pub async fn post_proxy(
             }
         };
 
+        // The binding is read from the session the record arrived on, not from
+        // the decrypted request. A client that never sends a verdict still
+        // forwards: the header is additive and the body is unchanged.
+        let binding = match sessions.session_binding(&sid) {
+            Ok(binding) => binding,
+            Err(err) => {
+                sessions.remove(&sid);
+                return Err(ProxyError::from(err));
+            }
+        };
+
         // 2. Forward plaintext; session-store lock is *not* held across await.
-        let response = match upstream.forward(request).await {
+        let response = match upstream.forward(request, &binding).await {
             Ok(response) => response,
             Err(err) if err.is_transport() => {
                 // The c2s counter already advanced; the stream is unrecoverable.
@@ -672,6 +708,134 @@ mod tests {
         assert!(gates.inner.lock().unwrap().is_empty());
     }
 
+    /// An established session puts its transcript hash on the upstream request.
+    /// A client that sends only an application body, with no verdict, still has
+    /// that body forwarded unchanged and still receives the ordinary tunnel
+    /// response.
+    #[tokio::test]
+    async fn session_binding_is_added_and_plain_client_body_is_unchanged() {
+        #[derive(Debug)]
+        struct Seen {
+            binding: String,
+            content_type: String,
+            body: Vec<u8>,
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
+        let record = seen.clone();
+        let app = axum::Router::new().route(
+            "/release",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                    let record = record.clone();
+                    async move {
+                        record.lock().unwrap().push(Seen {
+                            binding: headers
+                                .get(SESSION_BINDING_HEADER)
+                                .unwrap()
+                                .to_str()
+                                .unwrap()
+                                .to_string(),
+                            content_type: headers
+                                .get(axum::http::header::CONTENT_TYPE)
+                                .unwrap()
+                                .to_str()
+                                .unwrap()
+                                .to_string(),
+                            body: body.to_vec(),
+                        });
+                        "stored"
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let upstream = upstream_with_paths(format!("http://{address}"), &["/release"]);
+        let gates = Arc::new(ProxyGates::new());
+        let sessions = Arc::new(SessionStore::new(akx::SessionConfig::default()));
+
+        let open = |sid: &[u8], nonce: &[u8]| {
+            let epoch = akx::EpochManager::new(&akx::FakeAttester, 1).unwrap();
+            let (pending, handshake) = epoch.begin_session(sid, nonce);
+            use crate::b64::prelude::{Engine as _, BASE64_STANDARD};
+            let expected = BASE64_STANDARD.encode(akx::transcript_hash(
+                sid,
+                nonce,
+                &handshake.enclave_session_pub,
+            ));
+            let (enc, c2s, s2c) =
+                akx::client_establish(&epoch.epoch_public(), sid, nonce, &handshake).unwrap();
+            sessions.insert_pending(sid.to_vec(), pending).unwrap();
+            sessions.complete(sid, &enc).unwrap();
+            (c2s, s2c, expected)
+        };
+
+        let (mut vault_c2s, mut vault_s2c, vault_binding) = open(b"vault-session", b"vault-nonce");
+        let (mut plain_c2s, mut plain_s2c, plain_binding) = open(b"plain-session", b"plain-nonce");
+        assert_ne!(vault_binding, plain_binding);
+
+        let vault_body = b"verdict-and-secret".to_vec();
+        let plain_body = b"plain-application-bytes".to_vec();
+        for (sid, c2s, s2c, expected_binding, app_body) in [
+            (
+                b"vault-session".to_vec(),
+                &mut vault_c2s,
+                &mut vault_s2c,
+                vault_binding.as_str(),
+                vault_body.as_slice(),
+            ),
+            (
+                b"plain-session".to_vec(),
+                &mut plain_c2s,
+                &mut plain_s2c,
+                plain_binding.as_str(),
+                plain_body.as_slice(),
+            ),
+        ] {
+            use crate::b64::prelude::{Engine as _, BASE64_STANDARD};
+            let plaintext = serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "request": {
+                    "method": "POST",
+                    "path": "/release",
+                    "headers": {"content-type": "application/octet-stream"},
+                    "body": BASE64_STANDARD.encode(app_body)
+                }
+            }))
+            .unwrap();
+            let ciphertext = c2s.seal(&sid, &plaintext).unwrap();
+            let response = post_proxy(
+                State(sessions.clone()),
+                State(upstream.clone()),
+                State(gates.clone()),
+                Json(ProxyRequest {
+                    sid: sid.clone(),
+                    ciphertext,
+                }),
+            )
+            .await
+            .unwrap()
+            .0;
+            let decrypted = s2c.open(&sid, &response.ciphertext).unwrap();
+            let decoded: serde_json::Value = serde_json::from_slice(&decrypted).unwrap();
+            assert_eq!(decoded["version"], 1);
+            assert_eq!(decoded["response"]["status"], 200);
+            let response_body = BASE64_STANDARD
+                .decode(decoded["response"]["body"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(response_body, b"stored");
+
+            let got = seen.lock().unwrap().pop().unwrap();
+            assert_eq!(got.binding, expected_binding);
+            assert_eq!(got.content_type, "application/octet-stream");
+            assert_eq!(got.body, app_body);
+        }
+
+        server.abort();
+    }
+
     #[tokio::test]
     async fn transport_failure_drops_the_encrypted_session() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -787,13 +951,16 @@ mod tests {
         .unwrap();
         for (path, expected) in [("/check", b"checked".as_slice()), ("/prove", b"proof")] {
             let response = upstream
-                .forward(TunnelRequest {
-                    method: "POST".into(),
-                    path: path.into(),
-                    query: vec![],
-                    headers: BTreeMap::new(),
-                    body: vec![],
-                })
+                .forward(
+                    TunnelRequest {
+                        method: "POST".into(),
+                        path: path.into(),
+                        query: vec![],
+                        headers: BTreeMap::new(),
+                        body: vec![],
+                    },
+                    &[0u8; 32],
+                )
                 .await
                 .unwrap();
             assert_eq!(response.status, 200);
