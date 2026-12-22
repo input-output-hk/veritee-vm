@@ -1,0 +1,47 @@
+{
+    "name": "UmbraDB (preprod)",
+    "description": "UmbraDB Midnight preprod indexer, seeded from a snapshot. Persisted data is not attested; chain data trusts the upstream node.",
+    "app_container_image": "ghcr.io/midnightntwrk/umbradb-veritee@sha256:3cef3a72363658fc3f2a82f2035a4705ba17c7448c3d7bc3b4e535ec62e7edb4",
+    "base_os_image": "temenostest.azurecr.io/veritee/base-os@sha256:3125249aea7520d7edfb3be969958e16b3629ad6db54b9fe3a2041bf81912071",
+    "base_os_version": "0.7.1",
+    "persist_size": "100G",
+    "proxy_allowed_paths": [
+        "/chain/head",
+        "/chain/block",
+        "/chain/blocks",
+        "/chain/transaction",
+        "/chain/parameters",
+        "/contracts/state",
+        "/contracts/states",
+        "/contracts/deploy",
+        "/contracts/events",
+        "/unshielded/outputs",
+        "/unshielded/changes",
+        "/token-metadata/tokens",
+        "/holdings/sources",
+        "/holdings/sessions/open",
+        "/holdings",
+        "/holdings/sessions/close",
+        "/evm-rpc/bind",
+        "/evm-rpc/tokens"
+    ],
+    "outbound": [
+        {
+            "host": "rpc.midnight-preprod.blockfrost.io",
+            "ports": [443]
+        },
+        {
+            "host": "snapshots.umbradb.zkdojo.com",
+            "ports": [443]
+        },
+        {
+            "host": "umbra-db-snapshots.storage.googleapis.com",
+            "ports": [443]
+        }
+    ],
+    "startup_secrets": {
+        "provider": "azure_key_vault",
+        "vault_name": "umbradb-preprod-secrets",
+        "secret_names": ["node-url"]
+    }
+}

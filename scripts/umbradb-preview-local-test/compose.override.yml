@@ -1,10 +1,11 @@
 # Local run of projects/umbradb-preview/run.d/docker-compose.yml (run.sh), with what only the VM has replaced:
 # - the persistent disk and Caddy's generated configuration come from a scratch directory ($UMBRADB_SCRATCH);
 # - the measured egress proxy is egress-proxy.py, allowing metadata.json's outbound destinations (the node and the
-#   snapshot hosts). It is the only container with internet access. snapshot-restore and rpc-forwarder have no DNS or
-#   route out, as on the VM, and reach it as egress-proxy on proxy-hop, an internal network of its own (on
+#   snapshot hosts). It is the only container with internet access. app and rpc-forwarder have no DNS or route
+#   out, as on the VM, and reach it as egress-proxy on proxy-hop, an internal network of its own (on
 #   constrained-app it would resolve the node's name to rpc-forwarder's alias, as the guest's proxy, which asks its own
 #   DNS server, does not);
+# - app gets the proxy variables that the guest's setup adds to it (measured_setup's docker-compose.temenos-egress.yml);
 # - guest-attestation (it needs the VM's TPM) does not run;
 # - images are local tags, and Caddy listens on loopback ports only.
 services:
@@ -22,19 +23,20 @@ services:
     volumes:
       - ${UMBRADB_SCRATCH}/persist:/persist
 
-  snapshot-restore:
-    image: ${UMBRADB_IMAGE}
-    extra_hosts: !reset []
-    depends_on: [egress-proxy]
-    volumes:
-      - ${UMBRADB_SCRATCH}/persist/snapshot:/snapshot
-    networks:
-      proxy-hop: {}
-
   app:
     image: ${UMBRADB_IMAGE}
+    depends_on: [egress-proxy]
+    environment:
+      HTTP_PROXY: http://egress-proxy:18080
+      HTTPS_PROXY: http://egress-proxy:18080
+      http_proxy: http://egress-proxy:18080
+      https_proxy: http://egress-proxy:18080
+      NO_PROXY: "127.0.0.1,168.63.129.16,169.254.169.254,::1,attestation,localhost,app,caddy,db,guest-attestation,persist-init,rpc-forwarder"
+      no_proxy: "127.0.0.1,168.63.129.16,169.254.169.254,::1,attestation,localhost,app,caddy,db,guest-attestation,persist-init,rpc-forwarder"
+    networks:
+      proxy-hop: {}
     volumes:
-      - ${UMBRADB_SCRATCH}/persist/snapshot:/snapshot:ro
+      - ${UMBRADB_SCRATCH}/persist/snapshot:/snapshot
 
   egress-proxy:
     image: ${PYTHON_IMAGE}

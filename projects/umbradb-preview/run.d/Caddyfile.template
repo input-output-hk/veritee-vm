@@ -31,7 +31,7 @@ preview.umbradb-tee.zkdojo.com {
 	}
 
 	# Opening a holdings session carries holders' secret keys: only the attested proxy (the :8080 site) may forward it.
-	handle /holdings-rest-api/v1/sessions/open {
+	handle /holdings/sessions/open {
 		respond 404
 	}
 
