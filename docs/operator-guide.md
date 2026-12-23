@@ -50,8 +50,9 @@ When the CLI runs inside a container using the host Docker socket, set
 build stages its inputs there and removes its own temporary workspace. The
 Warden Compose project configures these paths under its persistent volume.
 
-The OS recipe is `build/Dockerfile`'s `azure-snp-os-builder` target, with mkosi
-run by `build/azure-snp-os.sh`. App packaging uses `app-disk-builder` and
+The `azure-snp-os-builder` and `bare-metal-snp-os-builder` targets in
+`build/Dockerfile` both run mkosi through `build/snp-os.sh`.
+App packaging uses `app-disk-builder` and
 `build/app-disk.sh`. Outputs and CLI packaging commands stay the same. New OS
 release manifests use recipe version 2 and record the Dockerfile hash; reading
 signed recipe-version-1 manifests remains supported. Warden's release validator
@@ -63,7 +64,7 @@ To add dependencies, edit their build definition:
 |---|---|
 | Guest OS package | `Packages=` in `veritee-os/mkosi/rootfs/mkosi.conf.j2` (or the initrd configuration) |
 | DApp dependency | The application's own container image and lockfile; then update its image pin in project metadata |
-| Build tool or source-built service | The relevant stage in `build/Dockerfile`; `os-project-common` declares installed file destinations |
+| Build tool or source-built service | The relevant stage in `build/Dockerfile` and the project stage for the provider |
 | Service activation | Links under `mkosi.extra/` for all profiles, or `mkosi.debug/` for debug only |
 | Embedded helper image | Add its pinned reference, loaded tag and archive name to `build/app-images.conf` |
 
@@ -93,6 +94,8 @@ The DApp helper service is `guest-attestation`. It reads
 Caddy uses the private DNS alias required by the pinned helper image.
 
 ## Building a Base Veritee OS Image
+
+### Azure
 
 The CLI selects `veritee-os/config-azure.yaml` for release builds and
 `veritee-os/config-azure.debug.yaml` with `--debug`. Both use the pinned Azure
@@ -135,7 +138,7 @@ The modes select which attestation flow is compiled into the base OS image:
   without MAA. This mode is still Azure-specific: it obtains the HCL report
   from the Azure vTPM and the VCEK chain from Azure Instance Metadata Service.
 
-`--attestation-mode` applies to `--azuresnp` builds. Because the mode is part of
+`--attestation-mode` applies to Azure builds (`--azuresnp` or `--provider azure`). Because the mode is part of
 the resulting disk but is not encoded in the default output directory or ACR
 image name, publish different modes under distinct tags. Build and push each
 variant before building the next one, because both builds write to `local-base-os`:
@@ -153,6 +156,37 @@ not guaranteed to be deterministic and must not be used for production deploymen
 Release images refuse to start the DApp when PCR15 cannot be read, extended, or
 verified. Debug images retain warning-and-continue behavior for PCR15 setup
 failures only; other setup failures still prevent the DApp from starting.
+
+### Self-hosted AMD SEV-SNP
+
+This experimental profile builds a guest OS for a VM on your own AMD server.
+The build machine can be an ordinary x86-64 Linux machine with Docker and Buildx.
+
+```bash
+veritee build-base-os-image --provider bare-metal
+```
+
+The CLI writes `disk.raw`, the kernel (`vmlinuz`), the complete `initrd` and
+the kernel command line (`cmdline`) to `local-bare-metal-snp/`. Keep them
+together. The command line includes the dm-verity root hash for that disk.
+`bare-metal-build.json` records the source revision and artifact hashes.
+
+The guest uses the same Ubuntu snapshot, Docker packages, SquashFS and
+dm-verity partition layout as Azure. It uses a pinned generic kernel with
+VirtIO support and requests the `sev-guest` driver at boot. It has no Azure
+provisioning, SSH or Azure vTPM services.
+
+Both profiles start with the shared `veritee-os/mkosi/initrd/` and
+`veritee-os/mkosi/rootfs/` trees. Files under `mkosi/bare-metal/common/`
+overlay both trees. Files under `mkosi/bare-metal/initrd/` and
+`mkosi/bare-metal/rootfs/` then override the corresponding stage. For example,
+`mkosi/bare-metal/rootfs/mkosi.extra/etc/modules-load.d/veritee-snp.conf` goes
+only into the guest root filesystem. Veritee renders templates after copying
+the overlays. To override a template, use the same relative `.j2` path.
+
+This step builds the OS only. Host setup, guest launch, DApp packaging,
+attestation and Warden registration are pending. A successful build alone
+cannot establish that a VM launched with SNP enabled.
 
 ## Packaging a Deployable VM Image
 

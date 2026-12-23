@@ -10,6 +10,7 @@ from render_template.__main__ import render
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ROOTFS = REPO_ROOT / "veritee-os" / "mkosi" / "rootfs"
+AZURE = ROOTFS.parent / "azure" / "rootfs"
 
 
 def load_profile(name: str) -> dict:
@@ -100,12 +101,52 @@ class ReleaseOsProfileTests(unittest.TestCase):
 
     def test_release_image_omits_debug_services(self):
         self.assertEqual(extra_trees(self.profile), ["mkosi.extra"])
-        wants = ROOTFS / "mkosi.extra/etc/systemd/system/multi-user.target.wants"
+        wants = AZURE / "mkosi.extra/etc/systemd/system/multi-user.target.wants"
         self.assertEqual({p.name for p in wants.iterdir()}, {
             "azure-provisioning.service", "attestation_server.service",
         })
         for unit in wants.iterdir():
             self.assertEqual(unit.readlink().as_posix(), "/etc/systemd/system/" + unit.name)
+
+
+class BareMetalOsProfileTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.profile = load_profile("config-bare-metal.yaml")
+
+    def test_guest_stages_use_the_same_snapshot(self):
+        initrd = ROOTFS.parent / "initrd"
+        sources = "mkosi.pkgmngr/etc/apt/sources.list"
+        self.assertEqual((initrd / sources).read_bytes(), (ROOTFS / sources).read_bytes())
+        for stage in (initrd, ROOTFS):
+            rendered = render_profile(stage / "mkosi.conf.j2", self.profile)
+            self.assertIn("Distribution=ubuntu", rendered)
+            self.assertIn("Release=resolute", rendered)
+            self.assertNotIn("RootPassword=", rendered)
+            self.assertNotIn("tpm2-tools", rendered)
+            self.assertNotIn("-azure=", rendered)
+
+    def test_pinned_kernel_and_direct_boot(self):
+        rendered = render_profile(ROOTFS / "mkosi.conf.j2", self.profile)
+        kernel = self.profile["kernel_version"]
+        self.assertTrue(kernel.endswith("-generic"))
+        for package in ("linux-image", "linux-modules"):
+            self.assertIn(f"{package}-{kernel}={self.profile['kernel_package_version']}", rendered)
+        self.assertEqual(active_setting(rendered, "KernelCommandLine"), "KernelCommandLine=ro systemd.volatile=overlay")
+        self.assertIn("dm-verity", rendered)
+        self.assertIn("Bootloader=uki", rendered)
+        self.assertEqual(extra_trees(self.profile), ["mkosi.extra"])
+        modules = ROOTFS.parent / "bare-metal/rootfs/mkosi.extra/etc/modules-load.d/veritee-snp.conf"
+        self.assertEqual(modules.read_text().split(), ["sev-guest"])
+
+    def test_base_guest_has_no_cloud_or_application_firewall_grants(self):
+        assert_default_deny_egress(self, self.profile)
+        assert_firewall_syntax(self, self.profile)
+        for family in ("v4", "v6"):
+            rules = render_profile(ROOTFS / "mkosi.extra/etc/iptables" / f"rules.{family}.j2", self.profile)
+            self.assertNotIn("169.254.169.254", rules)
+            self.assertNotIn("168.63.129.16", rules)
+            self.assertNotIn("-p tcp", rules)
 
 
 class DebugOsProfileTests(unittest.TestCase):
@@ -134,7 +175,7 @@ class DebugOsProfileTests(unittest.TestCase):
 
     def test_debug_image_includes_debug_services(self):
         self.assertEqual(extra_trees(self.profile), ["mkosi.extra", "mkosi.debug"])
-        wants = ROOTFS / "mkosi.debug/etc/systemd/system/multi-user.target.wants"
+        wants = AZURE / "mkosi.debug/etc/systemd/system/multi-user.target.wants"
         self.assertEqual({p.name for p in wants.iterdir()}, {
             "start_ssh.service", "restart-serial-console.service",
         })
@@ -142,7 +183,7 @@ class DebugOsProfileTests(unittest.TestCase):
             self.assertEqual(unit.readlink().as_posix(), "/etc/systemd/system/" + unit.name)
 
     def test_debug_measured_setup_uses_the_release_command_with_debug_flag(self):
-        unit = ROOTFS / "mkosi.extra/etc/systemd/system/measured-setup.service"
+        unit = AZURE / "mkosi.extra/etc/systemd/system/measured-setup.service"
         drop_in = REPO_ROOT / "services/measured-setup-debug.conf"
         recipe = (REPO_ROOT / "build/Dockerfile").read_text()
         self.assertIn(

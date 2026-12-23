@@ -96,9 +96,41 @@ class CliRenameTests(unittest.TestCase):
         self.assertIn('--azuresnp', unstyle(str(result.exception) + result.output))
         build.assert_not_called()
 
-    def test_build_recipes_are_azure_snp_only(self):
+    def test_bare_metal_build_is_separate_from_azure_release_files(self):
+        names = {"disk.raw", "disk.manifest", "initrd.manifest", "vmlinuz", "initrd", "cmdline"}
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            output = repo / "local-bare-metal-snp"
+            output.mkdir()
+            for name in names:
+                (output / name).write_bytes(b"fixture")
+            with mock.patch.object(cli, "run_native_build") as build, \
+                    mock.patch.object(cli, "write_pcr_measurements") as measurements, \
+                    mock.patch.object(cli, "write_os_security_files") as security, \
+                    mock.patch.object(os_release, "source_identity", return_value={"modified": False}), \
+                    mock.patch.object(Path, "cwd", return_value=repo):
+                result = CliRunner().invoke(cli.app, ["build-base-os-image", "--provider", "bare-metal"])
+            self.assertEqual(result.exit_code, 0, result.exception)
+            self.assertEqual(build.call_args.args[0], ["python3", "-m", "veritee.build", "bare-metal-snp-base"])
+            measurements.assert_not_called()
+            security.assert_not_called()
+            record = json.loads((output / "bare-metal-build.json").read_text())
+            self.assertEqual(record["provider"], "bare-metal")
+            self.assertEqual({a["name"] for a in record["artifacts"]}, names)
+            self.assertFalse((repo / "local-base-os").exists())
+
+    def test_bare_metal_rejects_azure_or_debug_options_before_building(self):
+        for option in (["--azuresnp"], ["--debug"], ["--allow-unbound-attestation"],
+                       ["--attestation-mode", "maa"], ["--attestation-mode", "raw-sev-snp"]):
+            with self.subTest(option=option), mock.patch.object(cli, "run_native_build") as build:
+                result = CliRunner().invoke(cli.app, ["build-base-os-image", "--provider", "bare-metal", *option])
+                self.assertEqual(result.exit_code, 2)
+                build.assert_not_called()
+
+    def test_build_recipes_select_distinct_snp_builders(self):
         text = (REPOSITORY / "build/Dockerfile").read_text()
         self.assertIn("AS azure-snp-os-builder", text)
+        self.assertIn("AS bare-metal-snp-os-builder", text)
         self.assertIn("AS app-disk-builder", text)
         self.assertFalse((REPOSITORY / "Earthfile").exists())
 

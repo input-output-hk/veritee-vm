@@ -84,6 +84,11 @@ class AttestationMode(str, Enum):
     RAW_SEV_SNP = "raw-sev-snp"
 
 
+class OSProvider(str, Enum):
+    AZURE = "azure"
+    BARE_METAL = "bare-metal"
+
+
 def color_text(value: str, color: str) -> str:
     if os.getenv("NO_COLOR"):
         return value
@@ -5241,12 +5246,15 @@ def push_base_os_image(
 @app.command("build-base-os-image", rich_help_panel=COMMAND_PANEL_IMAGES)
 def build_base_os_image(
     azure_snp: Annotated[bool, typer.Option("--azuresnp")] = False,
+    provider: Annotated[
+        Optional[OSProvider], typer.Option(help="Build an Azure image or an experimental self-hosted SNP guest OS.")
+    ] = None,
     attestation_mode: Annotated[
-        AttestationMode,
+        Optional[AttestationMode],
         typer.Option(
-            help="Attestation evidence compiled into the base OS image: MAA-backed or raw Azure SEV-SNP"
+            help="Azure attestation evidence. Defaults to MAA."
         ),
-    ] = AttestationMode.MAA,
+    ] = None,
     debug: Annotated[bool, typer.Option()] = False,
     verbose: Annotated[bool, typer.Option()] = False,
     allow_unbound_attestation: Annotated[
@@ -5257,9 +5265,14 @@ def build_base_os_image(
         ),
     ] = False,
 ):
-    """Build the base Veritee OS image. Use package-dapp-deployable-vm-image to package a DApp."""
-    if not azure_snp:
-        raise typer.BadParameter("pass --azuresnp to select the build target")
+    """Build a base Veritee OS image. Bare metal currently supports OS builds only."""
+    if provider == OSProvider.BARE_METAL:
+        if azure_snp or attestation_mode or debug or allow_unbound_attestation:
+            raise typer.BadParameter("The bare-metal OS profile does not support Azure, debug or attestation options")
+        return build_bare_metal_os(verbose)
+    if not azure_snp and provider is None:
+        raise typer.BadParameter("pass --azuresnp or --provider to select the build target")
+    attestation_mode = attestation_mode or AttestationMode.MAA
     validate_unbound_attestation_build(
         debug=debug,
         allow_unbound_attestation=allow_unbound_attestation,
@@ -5311,6 +5324,27 @@ def build_base_os_image(
         os_release.record_build(Path.cwd(), disk_output_dir, build_source, command, attestation_mode.value)
     log.info(f"Wrote base Veritee OS image TEE measurements to {disk_output_dir}")
 
+    return stdout
+
+
+def build_bare_metal_os(verbose: bool):
+    """Keep these experimental artifacts separate from Azure release records."""
+    repo = Path.cwd()
+    action = "bare-metal-snp-base"
+    output = repo / native_build.OS_TARGETS[action][1]
+    command = ["python3", "-m", "veritee.build", action]
+    source = os_release.source_identity(repo)
+    log.info("Building a bare-metal SNP guest OS. Application launch and attestation are not enabled.")
+    stdout = run_native_build(command, verbose=verbose, cwd=repo)
+    if os_release.source_identity(repo) != source:
+        raise DeployerException("Source changed during the bare-metal OS build")
+    artifacts = ("disk.raw", "disk.manifest", "initrd.manifest", "vmlinuz", "initrd", "cmdline")
+    record = {
+        "version": 1, "provider": "bare-metal", "source": source, "command": command,
+        "artifacts": [os_release.file_descriptor(output / name) for name in artifacts],
+    }
+    (output / "bare-metal-build.json").write_text(os_release.canonical(record), encoding="utf-8")
+    log.info("Wrote the bare-metal OS and direct boot files to %s", output)
     return stdout
 
 

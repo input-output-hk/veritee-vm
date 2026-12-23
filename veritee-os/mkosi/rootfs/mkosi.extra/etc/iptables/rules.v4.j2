@@ -15,6 +15,7 @@
 -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 -A OUTPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
+{% if provider == 'azure' %}
 # Azure DHCP, metadata and wireserver endpoints required by the guest. DHCP
 # discovery is broadcast before the guest has an address; renewals are unicast.
 -A INPUT -p udp --sport 67 --dport 68 -j ACCEPT
@@ -23,11 +24,17 @@
 -A OUTPUT -p tcp -d 169.254.169.254 --dport 80 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
 -A OUTPUT -p tcp -d 168.63.129.16 --dport 80 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
 -A OUTPUT -p tcp -d 168.63.129.16 --dport 32526 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+{% else %}
+# The self-hosted DHCP server address is assigned by the local network.
+-A INPUT -p udp --sport 67 --dport 68 -j ACCEPT
+-A OUTPUT -p udp --sport 68 --dport 67 -j ACCEPT
+{% endif %}
 
 # measured-setup gives only the two unprivileged proxy users access to the
 # declared TCP ports and Azure DNS. Every other host process remains denied.
 -A OUTPUT -j TEMENOS-APP-OUTBOUND
 
+{% if provider == 'azure' %}
 # The host attestation server is reached by Caddy through a Docker bridge.
 # Public clients use Caddy on port 443; never expose port 8000 on the VM NIC.
 -A INPUT -i br+ -p tcp --dport 8000 -m conntrack --ctstate NEW -j ACCEPT
@@ -41,6 +48,7 @@
 # Allow inbound HTTP/HTTPS for Caddy
 -A INPUT -p tcp --dport 80  -m conntrack --ctstate NEW -j ACCEPT
 -A INPUT -p tcp --dport 443 -m conntrack --ctstate NEW -j ACCEPT
+{% endif %}
 
 -A OUTPUT -j DROP
 -A INPUT -j DROP

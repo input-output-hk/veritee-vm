@@ -4,4 +4,4 @@ debug: true
 # Enable the serial console for debugging.
 tty: true
 # Use the pinned kernel and package set for Azure confidential VMs.
-azureSnp: true
+provider: azure

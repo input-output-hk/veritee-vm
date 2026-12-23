@@ -29,6 +29,7 @@
 # measured-setup grants only the proxy UIDs access to measured TCP ports here.
 -A OUTPUT -j TEMENOS-APP-OUTBOUND
 
+{% if provider == 'azure' %}
 {% if debug %}
 # Allow connections to SSH in debug images
 -A INPUT -p tcp --dport 22 -m conntrack --ctstate NEW -j ACCEPT
@@ -36,6 +37,7 @@
 # Allow inbound HTTP/HTTPS for Caddy
 -A INPUT -p tcp --dport 80  -m conntrack --ctstate NEW -j ACCEPT
 -A INPUT -p tcp --dport 443 -m conntrack --ctstate NEW -j ACCEPT
+{% endif %}
 
 -A OUTPUT -j DROP
 -A INPUT -j DROP

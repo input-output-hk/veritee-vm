@@ -553,7 +553,7 @@ class StaticFirewallTests(unittest.TestCase):
     def test_proxy_service_accepts_loopback_and_docker_bridge_clients(self):
         unit = (
             self.repo_root
-            / "veritee-os/mkosi/rootfs/mkosi.extra/etc/systemd/system/temenos-egress-proxy@.service"
+            / "veritee-os/mkosi/azure/rootfs/mkosi.extra/etc/systemd/system/temenos-egress-proxy@.service"
         ).read_text()
 
         self.assertIn("--policy-file /run/temenos/egress-policy.json", unit)
@@ -620,7 +620,7 @@ class StaticFirewallTests(unittest.TestCase):
     def test_docker_daemon_uses_the_measured_proxy(self):
         drop_in = (
             self.repo_root
-            / "veritee-os/mkosi/rootfs/mkosi.extra/etc/systemd/system/"
+            / "veritee-os/mkosi/azure/rootfs/mkosi.extra/etc/systemd/system/"
             "docker.service.d/temenos-egress.conf"
         ).read_text()
 

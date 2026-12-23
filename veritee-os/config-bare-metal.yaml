@@ -1,0 +1,6 @@
+# Guest for a self-hosted AMD SEV-SNP VM with VirtIO storage.
+provider: bare-metal
+debug: false
+tty: false
+kernel_version: 7.0.0-48-generic
+kernel_package_version: 7.0.0-48.48

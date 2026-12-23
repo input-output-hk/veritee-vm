@@ -3,4 +3,4 @@ debug: false
 # Keep serial console access disabled in release images.
 tty: false
 # Use the pinned kernel and package set for Azure confidential VMs.
-azureSnp: true
+provider: azure

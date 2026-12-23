@@ -15,6 +15,30 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class NativeBuildTests(unittest.TestCase):
+    def test_bare_metal_runner_picks_its_own_profile_without_azure_build_arguments(self):
+        command = ["python3", "-m", "veritee.build", "bare-metal-snp-base"]
+        build.check_inputs(ROOT, command[-1])
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(build, "check_inputs"), \
+                mock.patch.object(build, "ensure_builder", return_value=("veritee-build", "bridge")), \
+                mock.patch.object(build, "_command", return_value="") as execute, \
+                mock.patch.object(build.subprocess, "run"):
+            build.run(command, repo=directory)
+            docker_build, docker_run = [call.args[0] for call in execute.call_args_list]
+            self.assertEqual(docker_build[docker_build.index("--target") + 1], "bare-metal-snp-os-builder")
+            self.assertIn("OS_CONFIG=config-bare-metal.yaml", docker_run)
+            self.assertNotIn("ATTESTATION_MODE", " ".join(docker_build + docker_run))
+            self.assertTrue((Path(directory) / "local-bare-metal-snp").is_dir())
+            self.assertFalse((Path(directory) / "local-base-os").exists())
+
+    def test_bare_metal_runner_rejects_mixed_inputs_before_building(self):
+        for flags in (["--os-config", "config-azure.yaml"], ["--attestation-mode", "maa"],
+                      ["--allow-unbound-attestation", "true"]):
+            with self.subTest(flags=flags), mock.patch.object(build, "ensure_builder") as builder:
+                with self.assertRaisesRegex(build.BuildError, "bare-metal"):
+                    build.run(["python3", "-m", "veritee.build", "bare-metal-snp-base", *flags], repo=ROOT)
+                builder.assert_not_called()
+
     def test_image_list_accepts_final_line_without_newline_and_requires_archives(self):
         script = (ROOT / 'build/app-disk.sh').read_text()
         loop = script[script.index('declare -A archives'):script.index('if [[ ! -f disk/run.d/main ]]')]
@@ -65,7 +89,7 @@ fi
 printf manifest > image.manifest
 ''')
             mkosi.chmod(0o755)
-            script = (ROOT / "build/azure-snp-os.sh").read_text()
+            script = (ROOT / "build/snp-os.sh").read_text()
             script = script.replace("/src/", str(source) + "/")
             script = script.replace("/root/.local/bin/", str(tools) + "/")
             script = script.replace("/workdir", str(workspace))

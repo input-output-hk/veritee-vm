@@ -1,13 +1,7 @@
 [Distribution]
-{% if azureSnp %}
 Distribution=ubuntu
 Release=resolute
 Repositories=main,universe,restricted
-{% else %}
-Distribution=debian
-Release=bookworm
-Repositories=contrib,non-free,non-free-firmware
-{% endif %}
 Architecture=x86-64
 
 [Content]
@@ -28,13 +22,17 @@ Packages=systemd=259.9-0ubuntu0.1
          kmod=34.2-2ubuntu2
          dbus=1.16.2-2ubuntu4
          tzdata=2026f-0ubuntu0.26.04.1
+{% if provider == 'azure' %}
          tpm2-tools=5.7-1build1
+{% endif %}
          dmsetup=2:1.02.205-2ubuntu3
+{% if provider == 'azure' %}
          # Certificate trust and HTTPS access for Azure Key Vault.
+{% endif %}
          ca-certificates=20261130ubuntu0.26.04.1
          curl=8.18.0-1ubuntu2.8
-         {% if azureSnp %}
          systemd-boot-efi=259.9-0ubuntu0.1
+         {% if provider == 'azure' %}
          libtss2-dev=4.1.3-6
          libxmlsec1-1=1.3.9-1
          libxmlsec1-dev=1.3.9-1
@@ -47,13 +45,9 @@ Packages=systemd=259.9-0ubuntu0.1
          linux-modules-7.0.0-1024-azure=7.0.0-1024.25
          linux-image-7.0.0-1024-azure=7.0.0-1024.25
          linux-headers-7.0.0-1024-azure=7.0.0-1024.25
-         {% else %}
-         systemd-boot
-         systemd-resolved
-         firmware-misc-nonfree
-         firmware-linux
-         linux-image-cloud-amd64
-         linux-headers-cloud-amd64
+         {% elif provider == 'bare-metal' %}
+         linux-image-{{ kernel_version }}={{ kernel_package_version }}
+         linux-modules-{{ kernel_version }}={{ kernel_package_version }}
          {% endif %}
          # Host confinement and persistent firewall rules.
          apparmor=5.0.2-0ubuntu1~26.04.1
@@ -85,10 +79,18 @@ Packages=systemd=259.9-0ubuntu0.1
          docker-compose-plugin=5.8.1-1~ubuntu.26.04~resolute
          
 Initrds=../initrd/image
+{% if provider == 'bare-metal' %}
+# The pinned generic kernel has built-in VirtIO block, PCI and SquashFS.
+KernelInitrdModules=default
+                    dm-verity
+                    overlay
+KernelCommandLine=ro systemd.volatile=overlay
+{% elif provider == 'azure' %}
 KernelCommandLine={% if tty %} console=ttyS0 {% endif %}
- systemd.volatile=overlay {% if azureSnp %} modules_load=ecdsa_generic modules_load=ecdh_generic {% endif %}
+ systemd.volatile=overlay  modules_load=ecdsa_generic modules_load=ecdh_generic {# Preserve the existing Azure command line. #}
 #  rd.systemd.unit=emergency.target  
 # KernelCommandLine={% if tty %} console=ttyS0 systemd.log_level=debug systemd.log_target=console {% endif %}
+{% endif %}
 
 [Validation]
 # Write SHA256SUMS for the generated artifacts.

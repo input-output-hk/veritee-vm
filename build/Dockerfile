@@ -126,10 +126,14 @@ RUN python3 docker-apt/verify.py stage docker-apt/packages docker-packages
 # Assemble the mkosi project here: component builds and destinations belong
 # together, and new files do not need another copy command in the runner.
 FROM scratch AS os-project-common
-COPY veritee-os/config-azure*.yaml /
 COPY veritee-os/mkosi/initrd /initrd
 COPY veritee-os/mkosi/rootfs /rootfs
 COPY --from=verified-docker-apt /workdir/docker-packages /docker-packages
+
+# Cloud services and the vTPM boot checks belong to the Azure guest only.
+FROM os-project-common AS azure-os-project
+COPY veritee-os/config-azure*.yaml /
+COPY veritee-os/mkosi/azure/rootfs /rootfs
 COPY veritee-os/measured_setup/main.py veritee-os/measured_setup/app_disk.py veritee-os/measured_setup/egress.py /rootfs/mkosi.extra/opt/measured_setup/
 COPY cli/veritee/proxy_policy.py /rootfs/mkosi.extra/opt/measured_setup/proxy_policy.py
 COPY --chmod=0755 --from=attestation-server /build/attestation_server/target/release/attestation_server /rootfs/mkosi.extra/usr/local/bin/attestation_server
@@ -138,12 +142,20 @@ COPY services/azure-provisioning.service services/attestation_server.service /ro
 COPY services/start_ssh.service services/restart-serial-console.service /rootfs/mkosi.debug/etc/systemd/system/
 COPY services/measured-setup-debug.conf /rootfs/mkosi.debug/etc/systemd/system/measured-setup.service.d/debug.conf
 
-FROM os-project-common AS os-project-false
+FROM azure-os-project AS os-project-false
 
-FROM os-project-common AS os-project-true
+FROM azure-os-project AS os-project-true
 COPY build/allow-unbound-attestation.conf /rootfs/mkosi.debug/etc/systemd/system/attestation_server.service.d/allow-unbound-attestation.conf
 
 FROM os-project-${ALLOW_UNBOUND_ATTESTATION} AS os-project
+
+# Apply provider-wide overrides to both stages, then the stage-specific files.
+FROM os-project-common AS bare-metal-os-project
+COPY veritee-os/config-bare-metal.yaml /
+COPY veritee-os/mkosi/bare-metal/common /initrd
+COPY veritee-os/mkosi/bare-metal/common /rootfs
+COPY veritee-os/mkosi/bare-metal/initrd /initrd
+COPY veritee-os/mkosi/bare-metal/rootfs /rootfs
 
 FROM tools AS mkosi-builder
 ENV SOURCE_DATE_EPOCH=946684800 TZ=UTC
@@ -173,11 +185,20 @@ RUN dpkg --install /tmp/apt-update/libapt.deb /tmp/apt-update/apt.deb /tmp/apt-u
 COPY veritee-os/render_template /src/render_template
 RUN python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps /src/render_template
 
-FROM mkosi-builder AS azure-snp-os-builder
-COPY --from=os-project / /src/project
-COPY build/azure-snp-os.sh /usr/local/bin/build-azure-snp-os
+FROM mkosi-builder AS snp-os-builder
+COPY build/snp-os.sh /usr/local/bin/build-snp-os
 WORKDIR /workdir
-ENTRYPOINT ["bash", "/usr/local/bin/build-azure-snp-os"]
+ENTRYPOINT ["bash", "/usr/local/bin/build-snp-os"]
+
+FROM snp-os-builder AS azure-snp-os-builder
+COPY --from=os-project / /src/project
+
+FROM snp-os-builder AS bare-metal-snp-os-builder
+COPY --from=bare-metal-os-project / /src/project
+# Keep the checkout umask out of files that mkosi copies to the guest.
+RUN find /src/project/rootfs /src/project/initrd -type d -exec chmod 0755 {} + && \
+    find /src/project/rootfs /src/project/initrd -type f -perm /111 -exec chmod 0755 {} + && \
+    find /src/project/rootfs /src/project/initrd -type f ! -perm /111 -exec chmod 0644 {} +
 
 FROM mkosi-builder AS docker-apt-install-test
 COPY veritee-os/docker-apt /workdir/docker-apt

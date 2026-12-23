@@ -1,13 +1,7 @@
 [Distribution]
-{% if azureSnp %}
 Distribution=ubuntu
 Release=resolute
 Repositories=main,universe,restricted
-{% else %}
-Distribution=debian
-Release=bookworm
-Repositories=contrib,non-free,non-free-firmware
-{% endif %}
 Architecture=x86-64
 
 [Content]
@@ -27,4 +21,6 @@ Packages=systemd=259.9-0ubuntu0.1
          udev=259.9-0ubuntu0.1
          dmsetup=2:1.02.205-2ubuntu3
          kmod=34.2-2ubuntu2
+{%- if provider == 'azure' +%}
          tpm2-tools=5.7-1build1
+{%- endif %}

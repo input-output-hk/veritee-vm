@@ -1,4 +1,4 @@
-"""Containerized Azure SNP builds using Docker, mkosi and systemd-repart."""
+"""Containerized SNP builds using Docker, mkosi and systemd-repart."""
 from contextlib import contextmanager
 import base64
 import fcntl
@@ -14,6 +14,10 @@ import uuid
 
 PROXY_ENV = ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy')
 BUILDKIT_IMAGE = 'moby/buildkit@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8'
+OS_TARGETS = {
+    'azure-snp-base': ('azure-snp-os-builder', 'local-base-os'),
+    'bare-metal-snp-base': ('bare-metal-snp-os-builder', 'local-bare-metal-snp'),
+}
 
 
 class BuildError(RuntimeError):
@@ -37,10 +41,16 @@ def application_command(action, *, app_dir, image, guest_image, tls_mode, persis
 def check_inputs(repo, action, app_dir=None):
     repo = Path(repo).resolve()
     required = ['build/Dockerfile', 'update_systemd.sh', 'veritee-os/docker-apt/verify.py']
+    if action in OS_TARGETS:
+        required += ['build/snp-os.sh', 'veritee-os/mkosi/initrd/mkosi.conf.j2',
+                     'veritee-os/mkosi/rootfs/mkosi.conf.j2']
     if action == 'azure-snp-base':
-        required += ['build/azure-snp-os.sh', 'veritee-os/config-azure.yaml',
+        required += ['veritee-os/config-azure.yaml',
                      'veritee-os/config-azure.debug.yaml', 'server/azure_attestation_server/Cargo.lock',
                      'server/egress_proxy/Cargo.lock', 'cli/veritee/proxy_policy.py']
+    elif action == 'bare-metal-snp-base':
+        required += ['veritee-os/config-bare-metal.yaml',
+                     'veritee-os/mkosi/bare-metal/rootfs/mkosi.extra/etc/modules-load.d/veritee-snp.conf']
     elif action in ('app', 'extend'):
         required += ['build/app-disk.sh', 'build/app-images.conf', 'veritee-os/app-disk/run.d/main', 'veritee-os/app-disk/setup.d/main',
                      'veritee-os/app-disk/10-app.conf', 'veritee-os/app-disk/11-app-verity.conf']
@@ -134,9 +144,9 @@ def run(command, *, repo, verbose=False, registry='', token=''):
     """Run only the fixed recipes represented by CLI-generated commands."""
     import argparse
     parser = argparse.ArgumentParser(prog='veritee-build')
-    parser.add_argument('action', choices=['azure-snp-base', 'app', 'extend'])
-    parser.add_argument('--os-config', choices=['config-azure.yaml', 'config-azure.debug.yaml'], default='config-azure.yaml')
-    parser.add_argument('--attestation-mode', choices=['maa', 'raw-sev-snp'], default='maa')
+    parser.add_argument('action', choices=[*OS_TARGETS, 'app', 'extend'])
+    parser.add_argument('--os-config', choices=['config-azure.yaml', 'config-azure.debug.yaml'])
+    parser.add_argument('--attestation-mode', choices=['maa', 'raw-sev-snp'])
     parser.add_argument('--allow-unbound-attestation', choices=['true', 'false'], default='false')
     parser.add_argument('--app-dir')
     parser.add_argument('--image')
@@ -148,6 +158,13 @@ def run(command, *, repo, verbose=False, registry='', token=''):
     args = parser.parse_args(command[3:])
     repo = Path(repo).resolve()
     check_inputs(repo, args.action, args.app_dir)
+    if args.action == 'bare-metal-snp-base':
+        if args.os_config or args.attestation_mode or args.allow_unbound_attestation == 'true':
+            raise BuildError('The bare-metal OS build does not accept Azure profiles or attestation options')
+        args.os_config = 'config-bare-metal.yaml'
+    elif args.action == 'azure-snp-base':
+        args.os_config = args.os_config or 'config-azure.yaml'
+        args.attestation_mode = args.attestation_mode or 'maa'
     if args.allow_unbound_attestation == 'true' and args.os_config != 'config-azure.debug.yaml':
         raise BuildError('Unbound attestation requires the debug profile')
     environment = dict(os.environ)
@@ -162,7 +179,11 @@ def run(command, *, repo, verbose=False, registry='', token=''):
         for key in ('NO_PROXY', 'no_proxy'):
             environment[key] = environment['VERITEE_BUILD_NO_PROXY']
     builder, network = ensure_builder(repo, environment, verbose)
-    target = 'azure-snp-os-builder' if args.action == 'azure-snp-base' else 'app-disk-builder'
+    if args.action in OS_TARGETS:
+        target, output_dir = OS_TARGETS[args.action]
+    else:
+        target = 'app-disk-builder'
+        output_dir = 'local' if args.action == 'app' else 'local-azure-snp'
     # Names belong to this invocation. Concurrent callers cannot retag or
     # remove one another's builder images and runtime containers.
     identifier = uuid.uuid4().hex
@@ -178,7 +199,7 @@ def run(command, *, repo, verbose=False, registry='', token=''):
         build_command += ['--build-arg', 'ATTESTATION_MODE=' + args.attestation_mode,
                           '--build-arg', 'ALLOW_UNBOUND_ATTESTATION=' + args.allow_unbound_attestation]
     build_command += [str(repo)]
-    output = repo / ('local' if args.action == 'app' else 'local-base-os' if args.action == 'azure-snp-base' else 'local-azure-snp')
+    output = repo / output_dir
     output.mkdir(parents=True, exist_ok=True)
     # Docker may run on Warden's host while the CLI runs inside its container.
     # Stage a complete job under shared storage and translate only that root.
@@ -202,10 +223,11 @@ def run(command, *, repo, verbose=False, registry='', token=''):
             for key in PROXY_ENV:
                 if environment.get(key):
                     run_command += ['--env', key]
-            if args.action == 'azure-snp-base':
-                run_command += ['--env', 'OS_CONFIG=' + args.os_config,
-                                '--env', 'ATTESTATION_MODE=' + args.attestation_mode,
-                                '--env', 'ALLOW_UNBOUND_ATTESTATION=' + args.allow_unbound_attestation]
+            if args.action in OS_TARGETS:
+                run_command += ['--env', 'OS_CONFIG=' + args.os_config]
+                if args.action == 'azure-snp-base':
+                    run_command += ['--env', 'ATTESTATION_MODE=' + args.attestation_mode,
+                                    '--env', 'ALLOW_UNBOUND_ATTESTATION=' + args.allow_unbound_attestation]
             else:
                 app = Path(args.app_dir)
                 app = (app if app.is_absolute() else repo / app).resolve()
