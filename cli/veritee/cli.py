@@ -36,6 +36,8 @@ from veritee.outbound import (
 )
 from veritee.proxy_policy import validate_proxy_allowed_paths
 from veritee import build as native_build
+from veritee import native_app, native_fetch
+from veritee.canonical_json import canonical, read_json
 from veritee import startup_secrets
 from veritee.http_helpers import ResolvedHttpsConnection
 
@@ -2040,7 +2042,10 @@ AZURE_TAG_VALUE_MAX_LENGTH = 256
 def write_app_metadata(output_dir: Path, metadata: dict) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / APP_METADATA_FILE
-    output_path.write_text(json.dumps(metadata, indent=4, sort_keys=True) + "\n")
+    if "app_binary" in metadata:
+        output_path.write_bytes(canonical(metadata).encode("utf-8"))
+    else:
+        output_path.write_text(json.dumps(metadata, indent=4, sort_keys=True) + "\n")
     return output_path
 
 
@@ -2081,6 +2086,35 @@ def build_from_checkout(command):
 
 
 @contextmanager
+def prepared_native_source(app_dir, validation):
+    """Build from the two validated files only. No project hooks run here."""
+    root = repo_root_from_cwd()
+    parent = root / ".temenos/app-build"
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="native-", dir=parent) as temp:
+        staged = Path(temp) / "app"
+        metadata = validation["shipped_metadata"]
+        try:
+            caddy = (app_dir / DAPP_CADDYFILE_TEMPLATE).read_bytes()
+            if (pack_validation.source_tree(app_dir) != validation["source"]
+                    or hashlib.sha256(caddy).hexdigest() != validation["source"]["files"][str(DAPP_CADDYFILE_TEMPLATE)]):
+                raise ValueError("App source changed while staging")
+            files = native_app.platform_files(
+                root / "veritee-os/native", metadata["app_binary"], caddy, startup_secrets.parse_config(metadata)
+            )
+            (staged / "run.d").mkdir(parents=True)
+            (staged / DAPP_CADDYFILE_TEMPLATE).write_bytes(caddy)
+            for name, content in files.items():
+                (staged / "run.d" / name).write_bytes(content)
+            write_app_metadata(staged, metadata)
+            (staged / "bin").mkdir()
+            native_fetch.fetch(metadata["app_binary"], staged / "bin/app", get_acr_access_token)
+        except (ValueError, OSError) as exc:
+            raise DeployerException(f"Native application preparation failed: {exc}") from exc
+        yield str(staged.relative_to(root)), metadata
+
+
+@contextmanager
 def prepared_app_build_source(
     app_dir: Path,
     *,
@@ -2089,6 +2123,7 @@ def prepared_app_build_source(
     app_container_image: Optional[str] = None,
     allow_warden_egress_profile: bool = False,
     expected_source: Optional[dict] = None,
+    validation: Optional[dict] = None,
 ) -> Iterator[tuple[str, dict]]:
     """Stage an app source tree with its normalized, measured egress policy."""
     source_dir = resolve_app_source_dir(app_dir)
@@ -2098,6 +2133,14 @@ def prepared_app_build_source(
     metadata_path = source_dir / APP_METADATA_FILE
     source_metadata = load_json_file(metadata_path)
     load_app_metadata(metadata_path)
+    if validation and ("app_binary" in source_metadata) != ("app_binary" in validation["shipped_metadata"]):
+        raise DeployerException("App mode changed while staging")
+    if "app_binary" in source_metadata:
+        if app_container_image is not None or validation is None:
+            raise DeployerException("Native builds require validated inputs and no --image")
+        with prepared_native_source(source_dir, validation) as staged:
+            yield staged
+        return
     if app_container_image is not None:
         source_metadata["app_container_image"] = app_container_image
 
@@ -2288,8 +2331,17 @@ def resolve_packaging_tls_keyvault_name(
     )
 
 
-def local_registration_profile() -> dict:
-    return pack_validation.local_profile(repo_root_from_cwd(), DEFAULT_GUEST_ATTESTATION_IMAGE)
+def local_registration_profile(metadata=None) -> dict:
+    return pack_validation.local_profile(
+        repo_root_from_cwd(), DEFAULT_GUEST_ATTESTATION_IMAGE, native="app_binary" in (metadata or {})
+    )
+
+
+def require_native_snapshot(metadata, snapshot):
+    if "app_binary" in metadata and (
+        not snapshot or not snapshot.get("build_recipe", {}).get("rebuild", {}).get("native_files")
+    ):
+        raise DeployerException("Missing native packaging snapshot. Repackage with a matching OS release.")
 
 
 def validate_dapp_packaging(
@@ -2298,29 +2350,52 @@ def validate_dapp_packaging(
     profile: Optional[dict] = None, selected_os: Optional[dict] = None,
 ) -> dict:
     """Pure input validation. No image pull, build, key creation or Azure write."""
-    profile = profile or local_registration_profile()
+    profile = profile or local_registration_profile(metadata)
     try:
-        pack_validation.require_pinned_image(metadata["app_container_image"], "app_container_image")
+        native = "app_binary" in metadata
+        if not native:
+            pack_validation.require_pinned_image(metadata["app_container_image"], "app_container_image")
         pack_validation.require_pinned_image(metadata["base_os_image"], "base_os_image")
         pack_validation.require_pinned_image(guest_image, "guest_attestation_image")
-        for field in ("name", "app_container_image", "base_os_image"):
+        tag_fields = ("name", "base_os_image") if native else ("name", "app_container_image", "base_os_image")
+        for field in tag_fields:
             if len(metadata[field].strip()) > AZURE_TAG_VALUE_MAX_LENGTH:
                 raise ValueError(f"Azure deployment tag derived from {field} exceeds {AZURE_TAG_VALUE_MAX_LENGTH} characters")
+        source = pack_validation.source_tree(app_dir)
+        raw = (app_dir / APP_METADATA_FILE).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != source["files"].get(APP_METADATA_FILE):
+            raise ValueError("App metadata changed during validation")
+        authored = read_json(raw) if native else json.loads(raw)
+        if not isinstance(authored, dict) or ("app_binary" in authored) != native:
+            raise ValueError("App mode changed during validation")
         shipped = prepare_shipped_metadata(
-            load_json_file(app_dir / APP_METADATA_FILE), tls_mode=tls_mode,
+            authored, tls_mode=tls_mode,
             tls_keyvault_name=tls_keyvault_name, allow_warden_profile=allow_warden,
         )
-        validate_compose_egress_boundary(
-            app_dir / DAPP_DOCKER_COMPOSE,
-            allow_warden_host_access=shipped.get("egress_profile") == "warden",
-        )
-        source = pack_validation.source_tree(app_dir)
-        if registration_preflight:
-            pack_validation.validate_rebuild(
-                app_dir, repo_root_from_cwd() / "veritee-os/app-disk", profile, guest_image,
-                shipped.get("egress_profile") == "warden",
-                repo_root_from_cwd(),
+        if native:
+            if set(source["files"]) != {APP_METADATA_FILE, str(DAPP_CADDYFILE_TEMPLATE)} or source["directories"] != ["run.d"]:
+                raise ValueError("Native projects contain only metadata.json and run.d/Caddyfile.template")
+            if guest_image != DEFAULT_GUEST_ATTESTATION_IMAGE or allow_warden or not registration_preflight:
+                raise ValueError("Native builds require the pinned helper, normal egress and registration preflight")
+            shipped["app_binary"] = native_app.descriptor(shipped)
+            if shipped["app_binary"] != metadata["app_binary"]:
+                raise ValueError("Native descriptor changed during validation")
+            canonical(shipped)
+            native_app.validate_caddy(
+                (repo_root_from_cwd() / "veritee-os/native/Caddyfile.template").read_bytes(),
+                (app_dir / DAPP_CADDYFILE_TEMPLATE).read_bytes(),
             )
+        else:
+            validate_compose_egress_boundary(
+                app_dir / DAPP_DOCKER_COMPOSE,
+                allow_warden_host_access=shipped.get("egress_profile") == "warden",
+            )
+            if registration_preflight:
+                pack_validation.validate_rebuild(
+                    app_dir, repo_root_from_cwd() / "veritee-os/app-disk", profile, guest_image,
+                    shipped.get("egress_profile") == "warden", repo_root_from_cwd(),
+                )
+        if registration_preflight:
             caddyfile = read_required_text_file(app_dir / DAPP_CADDYFILE_TEMPLATE, "Caddyfile template")
             guest_sites = pack_validation.guest_site_addresses(caddyfile)
             if len(guest_sites) < 2:
@@ -2359,11 +2434,9 @@ def validate_dapp(
         tls_mode=mode, app_dir=app_dir, app_name=metadata["name"], value=tls_keyvault_name
     )
     helper_image = resolve_guest_attestation_image(guest_attestation_image)
-    profile = local_registration_profile()
     validate_dapp_packaging(
         app_dir, metadata, tls_mode=mode, tls_keyvault_name=vault, guest_image=helper_image,
         registration_preflight=registration_preflight, allow_warden=allow_warden_egress_profile,
-        profile=profile,
     )
     typer.echo(json.dumps({
         "valid": True, "registration_preflight": registration_preflight,
@@ -2388,10 +2461,14 @@ def resolve_app_metadata_path(path: Optional[Path]) -> Path:
 
 def load_app_metadata(path: Path) -> dict:
     metadata = load_json_file(path)
+    if not isinstance(metadata, dict):
+        raise DeployerException(f"Expected a JSON object in {path}")
+    native = "app_binary" in metadata
+    fields = tuple(field for field in APP_METADATA_FIELDS if not native or field != "app_container_image")
 
     invalid_fields = [
         field
-        for field in APP_METADATA_FIELDS
+        for field in fields
         if not isinstance(metadata.get(field), str)
     ]
     if invalid_fields:
@@ -2402,14 +2479,19 @@ def load_app_metadata(path: Path) -> dict:
     missing_fields = [
         field
         for field in APP_METADATA_REQUIRED_FIELDS
-        if not metadata[field].strip()
+        if field in fields and not metadata[field].strip()
     ]
     if missing_fields:
         raise DeployerException(
             f"Missing required field(s) in {path}: {', '.join(missing_fields)}"
         )
 
-    result = {field: metadata[field] for field in APP_METADATA_FIELDS}
+    result = {field: metadata[field] for field in fields}
+    if native:
+        try:
+            result["app_binary"] = native_app.descriptor(read_json(path.read_bytes()))
+        except ValueError as exc:
+            raise DeployerException(f"Invalid native app metadata in {path}: {exc}") from exc
 
     if "proxy_allowed_paths" in metadata:
         try:
@@ -2459,7 +2541,7 @@ def load_app_source_metadata(app_dir: Path) -> dict:
     if not metadata_path.exists():
         raise DeployerException(
             f"Missing DApp metadata at {metadata_path}. "
-            "Set name, description, app_container_image, and base_os_image in that file."
+            "Set name, description, base_os_image and either app_container_image or app_binary."
         )
 
     return load_app_metadata(metadata_path)
@@ -2493,7 +2575,9 @@ def load_register_app_disk_files(app_dir: Path) -> dict:
     }
 
 
-def has_register_app_files(app_dir: Path) -> bool:
+def has_register_app_files(app_dir: Path, *, native=False) -> bool:
+    if native:
+        return (app_dir / DAPP_CADDYFILE_TEMPLATE).is_file()
     return all((app_dir / relative_path).is_file() for _, relative_path in APP_REGISTER_FILE_FIELDS)
 
 
@@ -2524,13 +2608,14 @@ def resolve_register_app_source_dir(metadata_file: Path, app_dir: Optional[Path]
     if app_dir is not None:
         return resolve_app_source_dir(app_dir)
 
-    if has_register_app_files(metadata_file.parent):
+    native = "app_binary" in load_app_metadata(metadata_file)
+    if has_register_app_files(metadata_file.parent, native=native):
         return metadata_file.parent
 
     matching_app_dirs = [
         candidate_dir
         for candidate_dir in find_app_dirs_matching_metadata(metadata_file)
-        if has_register_app_files(candidate_dir)
+        if has_register_app_files(candidate_dir, native=native)
     ]
 
     if len(matching_app_dirs) == 1:
@@ -5093,7 +5178,10 @@ def register_app(
         input_snapshot = pack_validation.verify_snapshot(metadata_file, app_source_dir, tls_mode)
     except (ValueError, KeyError, UnicodeError, OSError) as error:
         raise DeployerException(f"Registration input drift: {error}") from error
+    require_native_snapshot(metadata, input_snapshot)
     address = resolve_register_address(tls_mode, app_source_dir, address)
+    if "app_binary" in metadata and attestation_domain_name is None:
+        attestation_domain_name = register_caddyfile_hosts(app_source_dir)[0]
     attestation_domain_name = resolve_register_attestation_domain(
         tls_mode,
         app_source_dir,
@@ -5109,9 +5197,17 @@ def register_app(
             pack_validation.validate_projection(pack_validation.projection(
                 metadata, address, attestation_domain_name, tls_mode,
                 version=version, os_key=input_snapshot["os_key"],
-            ), local_registration_profile())
+            ), local_registration_profile(metadata))
         except (ValueError, KeyError, UnicodeError) as error:
             raise DeployerException(f"Registration preflight failed: {error}") from error
+    if "app_binary" in metadata:
+        raw = read_json(metadata_json)
+        if canonical(raw) != metadata_json or raw.get("app_binary") != metadata["app_binary"]:
+            raise DeployerException("Native registration requires the canonical packaged metadata")
+        hosts = register_caddyfile_hosts(app_source_dir)
+        if (attestation_domain_name.lower() != hosts[0].lower() or
+                (tls_mode != "internal" and urlparse(pack_validation.normalized_endpoint(address)).hostname != hosts[1].lower())):
+            raise DeployerException("Native registration endpoints must match the packaged Caddy hosts")
     app_key = resolve_app_key(metadata_file, app_key)
     pcrs_path, policy_path = resolve_security_files(metadata_file)
     payload = {
@@ -5129,7 +5225,12 @@ def register_app(
         if not base_os_version.strip():
             raise typer.BadParameter("base-os-version cannot be empty")
         payload["base_os_version"] = base_os_version.strip()
-    included_app_files = add_register_app_file_fields(payload, app_source_dir)
+    if "app_binary" in metadata:
+        caddy = app_source_dir / DAPP_CADDYFILE_TEMPLATE
+        payload["caddyfile"] = read_required_text_file(caddy, "Caddyfile template")
+        included_app_files = [caddy]
+    else:
+        included_app_files = add_register_app_file_fields(payload, app_source_dir)
     print_phase("POLLING OPTIONS", 2, 4)
     if poll is None:
         poll = typer.confirm("Poll queued registration job until completion?", default=True)
@@ -5455,8 +5556,8 @@ def hydrate_policy_from_attestation(
 @app.command("build-app-disk", rich_help_panel=COMMAND_PANEL_IMAGES)
 @build_from_checkout
 def build_app_disk(
-    image: Annotated[str, typer.Option(help="Container image to embed in the application disk")],
-    app_dir: Annotated[str, typer.Option(help="Path to the application directory. Must contain the application disk run/setup files")] = "",
+    image: Annotated[Optional[str], typer.Option(help="Container image to embed. Omit for an app_binary project.")] = None,
+    app_dir: Annotated[str, typer.Option(help="Application directory containing metadata.json and run.d/")] = "",
     tls_mode: Annotated[Optional[str], typer.Option("--tls-mode", help="TLS mode to embed in the DApp disk: internal or azure_vault")] = None,
     tls_keyvault_name: Annotated[Optional[str], typer.Option("--tls-keyvault-name", help="Azure Key Vault name to include in the measured egress policy")] = None,
     allow_warden_egress_profile: Annotated[bool, typer.Option("--allow-warden-egress-profile", help="Permit the broad, measured Warden egress profile")] = False,
@@ -5466,13 +5567,15 @@ def build_app_disk(
     """Build the standalone application disk."""
     print_phase("BUILD APPLICATION DISK", 1, 1)
 
-    app_container_image = image.strip()
-    if not app_container_image:
-        raise typer.BadParameter("image cannot be empty")
-
-    tls_mode = prompt_tls_mode(tls_mode)
     source_app_dir = Path(app_dir)
     source_metadata = load_app_source_metadata(source_app_dir)
+    native = "app_binary" in source_metadata
+    app_container_image = None if image is None else image.strip()
+    if native and image is not None:
+        raise typer.BadParameter("Omit --image for an app_binary project")
+    if not native and not app_container_image:
+        raise typer.BadParameter("--image is required for a Docker project")
+    tls_mode = prompt_tls_mode(tls_mode)
     tls_keyvault_name = resolve_packaging_tls_keyvault_name(
         tls_mode=tls_mode,
         app_dir=source_app_dir,
@@ -5480,8 +5583,14 @@ def build_app_disk(
         value=tls_keyvault_name,
     )
     guest_attestation_image = resolve_guest_attestation_image(guest_attestation_image)
+    validation = None
+    if native:
+        validation = validate_dapp_packaging(
+            source_app_dir, source_metadata, tls_mode=tls_mode, tls_keyvault_name=tls_keyvault_name,
+            guest_image=guest_attestation_image, allow_warden=allow_warden_egress_profile,
+        )
     warn_if_anonymous_dockerhub_pull()
-    registry, acr_token = application_image_pull_auth(app_container_image)
+    registry, acr_token = application_image_pull_auth(app_container_image or guest_attestation_image)
 
     if not verbose:
         print_quiet_build_hint()
@@ -5492,6 +5601,7 @@ def build_app_disk(
         tls_keyvault_name=tls_keyvault_name,
         app_container_image=app_container_image,
         allow_warden_egress_profile=allow_warden_egress_profile,
+        validation=validation,
     ) as (build_app_dir, _):
         preflight_check_build_inputs(
             APP_DISK_ACTION,
@@ -5505,7 +5615,7 @@ def build_app_disk(
             acr_token=acr_token,
             tls_mode=tls_mode,
         )
-        log.info("Docker app build embeds %s and writes local/application_disk.raw.", app_container_image)
+        log.info("Embedding %s in local/application_disk.raw.", app_container_image or "the verified native executable")
 
         stdout = run_native_build(
             command, verbose=verbose, cwd=Path.cwd(), registry=registry, acr_token=acr_token,
@@ -5555,7 +5665,7 @@ def package_dapp_deployable_vm_image(
         tls_mode=tls_mode, app_dir=app_dir_path, app_name=metadata["name"], value=tls_keyvault_name,
     )
     guest_attestation_image = resolve_guest_attestation_image(guest_attestation_image)
-    profile = local_registration_profile()
+    profile = local_registration_profile(metadata)
     validation = validate_dapp_packaging(
         app_dir_path, metadata, tls_mode=tls_mode, tls_keyvault_name=tls_keyvault_name,
         guest_image=guest_attestation_image, registration_preflight=registration_preflight,
@@ -5563,6 +5673,11 @@ def package_dapp_deployable_vm_image(
         profile=profile,
     )
     selected_os = os_release.resolve_selection(os_release_key, base_os_image=metadata["base_os_image"])
+    if "app_binary" in metadata:
+        try:
+            pack_validation.verify_native_recipe(repo_root_from_cwd(), selected_os, profile)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise DeployerException(f"No matching native recipe for this OS release: {exc}") from exc
     validate_dapp_packaging(
         app_dir_path, metadata, tls_mode=tls_mode, tls_keyvault_name=tls_keyvault_name,
         guest_image=guest_attestation_image, registration_preflight=registration_preflight,
@@ -5577,8 +5692,7 @@ def package_dapp_deployable_vm_image(
 
     log.info("=== Veritee package-dapp-deployable-vm-image ===")
     log.info(
-        "This is a packaging operation, not a plain docker build. Veritee pulls a "
-        "base Veritee OS image and an application container image, embeds "
+        "Veritee pulls a base Veritee OS image and the application, embeds "
         "the app into dm-verity partitions on an Azure SNP-ready VM image, and "
         "generates TEE measurements used for attestation."
     )
@@ -5606,15 +5720,9 @@ def package_dapp_deployable_vm_image(
 
     print_phase("PACKAGE DEPLOYABLE VM IMAGE", 3, 6)
 
-    registry, acr_token = application_image_pull_auth(metadata["app_container_image"])
-    print_tee_step(
-        f"Pulling application container image ({metadata['app_container_image']})..."
-    )
-    log.info(
-        "Docker and systemd-repart package the application "
-        "container image, create app/persist partitions, and extend the "
-        "base Veritee OS image."
-    )
+    image = metadata.get("app_container_image")
+    registry, acr_token = application_image_pull_auth(image or guest_attestation_image)
+    print_tee_step(f"Pulling application container image ({image})..." if image else "Fetching the pinned executable...")
 
     with prepared_app_build_source(
         app_dir_path,
@@ -5622,6 +5730,7 @@ def package_dapp_deployable_vm_image(
         tls_keyvault_name=tls_keyvault_name,
         allow_warden_egress_profile=allow_warden_egress_profile,
         expected_source=validation["source"],
+        validation=validation,
     ) as (build_app_dir, shipped_metadata):
         if shipped_metadata != validation["shipped_metadata"]:
             raise DeployerException("App metadata changed while staging; retry with stable inputs")
@@ -5642,7 +5751,7 @@ def package_dapp_deployable_vm_image(
         command = build_extend_os_command(
             app_dir=build_app_dir,
             persist_size=persist_size,
-            app_container_image=metadata["app_container_image"],
+            app_container_image=image,
             guest_attestation_image=guest_attestation_image,
             registry=registry,
             acr_token=acr_token,
@@ -6281,6 +6390,7 @@ def create_vm(
         input_snapshot = pack_validation.verify_snapshot(metadata_file, None, tls_mode)
     except (ValueError, KeyError, UnicodeError, OSError) as error:
         raise DeployerException(f"Deployment input drift: {error}") from error
+    require_native_snapshot(metadata, input_snapshot)
     packaged_metadata = load_json_file(metadata_file)
     try:
         secret_config = startup_secrets.parse_config(packaged_metadata)

@@ -7,6 +7,7 @@ import ipaddress
 import json
 from pathlib import Path
 import re
+import subprocess
 from urllib.parse import urlparse
 
 
@@ -76,13 +77,50 @@ def conf_files(parent):
     return result
 
 
-def local_profile(repository, guest_image):
+def native_recipe_files(repository):
+    files = [
+        "build/Dockerfile", "build/app-disk.sh", "build/app-images.conf", "update_systemd.sh",
+        "veritee-os/docker-apt/lock.json", "veritee-os/docker-apt/verify.py",
+        "cli/veritee/build.py", "cli/veritee/cli.py", "cli/veritee/native_app.py",
+        "cli/veritee/canonical_json.py", "cli/veritee/proxy_policy.py",
+        "cli/veritee/outbound.py", "cli/veritee/startup_secrets.py",
+        "veritee-os/measured_setup/native_runtime.py", "veritee-os/measured_setup/native_network.py",
+        "veritee-os/measured_setup/main.py", "veritee-os/measured_setup/egress.py",
+    ]
+    for folder in ("native", "app-disk", "mkosi/extend-os.repart", "mkosi/combined.repart"):
+        directory = Path("veritee-os", folder)
+        files.extend((directory / name).as_posix() for name in source_tree(repository / directory)["files"])
+    return {name: file_hash(repository / name) for name in files}
+
+
+def verify_native_recipe(repository, selected_os, profile):
+    """Compare the local recipe to the source tree in the confirmed OS manifest."""
+    manifest = selected_os.get("manifest", "")
+    if hashlib.sha256(manifest.encode()).hexdigest() != selected_os.get("os_key"):
+        raise ValueError("Missing or mismatched release manifest")
+    release = json.loads(manifest)
+    tree = release["source"]["tree"]
+    files = profile["rebuild"]["native_files"]
+    if (not re.fullmatch(r"[a-f0-9]{40}", tree) or release["source"]["modified"] is not False
+            or release["build"]["dockerfile_sha256"] != files["build/Dockerfile"]):
+        raise ValueError("Different OS builder or missing source identity")
+    # Compare only recipe inputs. Other changes, including local app projects,
+    # should never force a new OS release. Do not check out or execute OS code.
+    for name, digest in files.items():
+        blob = subprocess.run(["git", "cat-file", "blob", f"{tree}:{name}"], cwd=repository,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if blob.returncode or hashlib.sha256(blob.stdout).hexdigest() != digest:
+            raise ValueError(f"Missing or different recipe file {name} in OS tree {tree}")
+
+
+def local_profile(repository, guest_image, *, native=False):
     repository = Path(repository)
-    template = source_tree(repository / "examples/dapp")
+    template = {"files": {}, "directories": ["run.d"]} if native else source_tree(repository / "examples/dapp")
     return {
         "version": PROFILE_VERSION,
         "app_details": registration_limits(),
         "rebuild": {
+            **({"native_files": native_recipe_files(repository)} if native else {}),
             "guest_attestation_image": guest_image,
             "allow_warden_egress_profile": False,
             "fixed_files": {p: h for p, h in template["files"].items() if p not in OVERRIDDEN_FILES},

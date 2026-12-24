@@ -1,0 +1,50 @@
+[Unit]
+Description=Veritee native application
+Requires=temenos-egress-proxy@app.service
+BindsTo=docker.service
+After=docker.service temenos-egress-proxy@app.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=veritee-app
+Group=veritee-app
+RootDirectory=/run/veritee/native/root
+RootDirectoryStartOnly=yes
+NetworkNamespacePath=/run/netns/veritee-app
+BindReadOnlyPaths={{CA_BUNDLE}}
+BindPaths=/run/veritee/native/cache:{{CACHE_DIR}}
+{{SECRET_MOUNTS}}
+# Fixed OS helpers run outside the app root. Reinstall the private namespace
+# filters on every start, and publish attested routes only after readiness.
+ExecStartPre=+/usr/bin/python3 /opt/measured_setup/native_runtime.py prepare
+ExecStartPost=+/usr/bin/python3 /opt/measured_setup/native_runtime.py ready
+ExecStopPost=+/usr/bin/python3 /opt/measured_setup/native_runtime.py stop
+TimeoutStartSec=180
+ExecStart=/bin/launch {{APP_ENV}}
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ReadWritePaths={{CACHE_DIR}}
+NoExecPaths=/
+ExecPaths=/bin

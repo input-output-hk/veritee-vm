@@ -27,8 +27,10 @@ def base_command(os_config, attestation_mode, allow_unbound_attestation):
 
 
 def application_command(action, *, app_dir, image, guest_image, tls_mode, persist_size=None):
-    command = ['python3', '-m', 'veritee.build', action, '--app-dir', app_dir, '--image', image,
-               '--guest-image', guest_image, '--tls-mode', tls_mode]
+    command = ['python3', '-m', 'veritee.build', action, '--app-dir', app_dir]
+    if image is not None:
+        command += ['--image', image]
+    command += ['--guest-image', guest_image, '--tls-mode', tls_mode]
     if persist_size is not None:
         command += ['--persist-size', persist_size]
     return command
@@ -212,7 +214,13 @@ def run(command, *, repo, verbose=False, registry='', token=''):
                 (workspace / 'inputs').mkdir()
                 shutil.copytree(app, workspace / 'inputs/project', symlinks=True)
                 shutil.copytree(credentials, workspace / 'docker-auth')
-                run_command += ['--env', 'BUILD_ACTION=' + args.action, '--env', 'USER_DOCKER=' + args.image,
+                if args.image is None:
+                    if not (app / 'bin/app').is_file() or not (app / 'run.d/veritee-app.service').is_file():
+                        raise BuildError('Missing prepared native application')
+                    run_command += ['--env', 'VERITEE_NATIVE_APP=1']
+                else:
+                    run_command += ['--env', 'USER_DOCKER=' + args.image]
+                run_command += ['--env', 'BUILD_ACTION=' + args.action,
                                 '--env', 'GUEST_ATTESTATION_IMAGE=' + args.guest_image,
                                 '--env', 'VERITEE_TLS_MODE=' + args.tls_mode,
                                 '--env', 'PERSIST_SIZE=' + args.persist_size]
