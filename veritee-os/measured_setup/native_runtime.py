@@ -58,9 +58,9 @@ def stage(source, run_dir, metadata, files, tls):
         shutil.copyfile(src, root / "bin" / dst)
         (root / "bin" / dst).chmod(0o555)
     user = pwd.getpwnam("veritee-app")
-    params = STATE / "params"
-    params.mkdir(mode=0o700, exist_ok=True)
-    os.chown(params, user.pw_uid, user.pw_gid)
+    cache = STATE / "cache"
+    cache.mkdir(mode=0o700, exist_ok=True)
+    os.chown(cache, user.pw_uid, user.pw_gid)
     (STATE / "metadata.json").write_bytes(canonical(metadata).encode())
     (STATE / UNIT).write_bytes(files[UNIT])
 

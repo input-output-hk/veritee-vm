@@ -184,16 +184,26 @@ pinned base OS and network policy. Use `app_binary` in place of `app_container_i
     "url": "https://releases.example.org/example-app/v1/server",
     "sha256": "<binary-digest>",
     "ports": [9000, 9001],
-    "routes": {"/status": 9001}
+    "routes": {"/status": 9001},
+    "env_aliases": {"SERVER_PORT": "PORT", "SERVER_CACHE": "XDG_CACHE_HOME"}
   },
   "outbound": [{"host": "api.example.org", "ports": [443]}],
   "proxy_allowed_paths": ["/status", "/echo"]
 }
 ```
 
-Replace each digest with 64 lowercase hex characters. The executable must
-be a static Linux x86-64 ELF. It runs under systemd and
-receives `PORT` and `PORTS`. Bind to `0.0.0.0` inside the private namespace.
+Replace each digest with 64 lowercase hex characters. Use a static Linux x86-64
+ELF. The executable runs under systemd and receives `PORT` (the first port),
+`PORTS` (the comma-separated list) and `XDG_CACHE_HOME` (a private RAM cache
+that survives service restarts and clears on reboot).
+
+If the binary expects different variable names, `env_aliases` gives each of
+those three values an optional additional name. Here `SERVER_PORT` receives
+`9000` and `SERVER_CACHE` points to the same cache as `XDG_CACHE_HOME`. These
+aliases are measured. Veritee supplies the proxy and CA settings. Use startup
+secrets for sensitive values.
+
+Bind to `0.0.0.0` inside the private namespace.
 Caddy forwards exact `/status` requests to 9001 and other paths to 9000. Return
 HTTP 200 on `GET /ready` on the first port when all listeners are ready.
 The attested proxy still requires `proxy_allowed_paths`. Caddy and guest

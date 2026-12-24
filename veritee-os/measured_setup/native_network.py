@@ -7,11 +7,11 @@ import re
 import subprocess
 
 from native_app import APP_IP
+from proxy_policy import APP_PROXY_GATEWAY, APP_PROXY_PORT
 
 NAMESPACE = "veritee-app"
 BRIDGE = "br-vt-native"
 CADDY = "172.30.255.2"
-GATEWAY = "172.30.255.1"
 LINK = "vt-app"
 
 
@@ -59,7 +59,7 @@ def apply_filters(binary, mac):
         "-A OUTPUT -o lo -j ACCEPT",
         "-A INPUT -i eth0 -m conntrack --ctstate ESTABLISHED -j ACCEPT",
         "-A OUTPUT -o eth0 -m conntrack --ctstate ESTABLISHED -j ACCEPT",
-        f"-A OUTPUT -o eth0 -p tcp -s {APP_IP} -d {GATEWAY} --dport 18080 -j ACCEPT",
+        f"-A OUTPUT -o eth0 -p tcp -s {APP_IP} -d {APP_PROXY_GATEWAY} --dport {APP_PROXY_PORT} -j ACCEPT",
     ]
     for port in sorted({binary["ports"][0], *binary["routes"].values()}):
         rules.append(f"-A INPUT -i eth0 -s {CADDY} -d {APP_IP} -m mac --mac-source {mac} "

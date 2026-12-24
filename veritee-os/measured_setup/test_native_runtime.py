@@ -83,6 +83,13 @@ class NativeRuntimeTests(unittest.TestCase):
         native_runtime.service_step("stop")
         self.assertFalse(native_runtime.PROXY_POLICY_PATH.exists())
 
+    def test_guest_requires_unit_to_match_measured_environment_aliases(self):
+        binary = {**BINARY, "env_aliases": {"SERVER_CACHE": "XDG_CACHE_HOME"}}
+        metadata = {**self.metadata, "app_binary": binary}
+        (self.source / "metadata.json").write_text(canonical(metadata))
+        with self.assertRaisesRegex(ValueError, "recipe mismatch: veritee-app.service"):
+            native_runtime.verified_files(self.source, metadata)
+
     def test_namespace_guard_precedes_any_firewall_write(self):
         for samefile in ([False], [True, True]):
             with self.subTest(samefile=samefile), mock.patch.object(os.path, "samefile", side_effect=samefile), \

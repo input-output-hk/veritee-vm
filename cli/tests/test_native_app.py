@@ -114,7 +114,7 @@ class NativeAppTests(unittest.TestCase):
         self.assertEqual(set(files), {"metadata.json", "bin/app", "run.d/docker-compose.yml",
                          "run.d/Caddyfile.template", "run.d/Caddyfile.native", "run.d/veritee-app.service"})
         self.assertEqual(files["run.d/Caddyfile.native"].count(b"172.30.255.3:9001"), 2)
-        self.assertIn(b"PORTS=9000,9001 MIDNIGHT_PROOF_SERVER_PORT=9000", files["run.d/veritee-app.service"])
+        self.assertIn(b"PORT=9000 PORTS=9000,9001 XDG_CACHE_HOME=/var/cache/app", files["run.d/veritee-app.service"])
         self.assertNotIn(b"{{", files["run.d/veritee-app.service"])
         self.assertEqual(set(yaml.safe_load(files["run.d/docker-compose.yml"])["services"]), {"caddy", "guest-attestation"})
         self.meta.write_bytes(files["metadata.json"])
@@ -126,6 +126,50 @@ class NativeAppTests(unittest.TestCase):
         modified["app_binary"]["ports"].reverse()
         self.meta.write_text(json.dumps(modified))
         self.assertNotEqual(stage(), files)
+
+    def test_generic_environment_matches_the_mounts_and_egress_gateway(self):
+        with mock.patch.dict(os.environ, {"HOME": "/host", "HTTP_PROXY": "http://host", "EXTRA": "host"}):
+            files = native_app.platform_files(RECIPE, BINARY, CADDY)
+        unit = files["veritee-app.service"].decode()
+        args = unit.split("ExecStart=/bin/launch ")[1].splitlines()[0].split()
+        env = dict(item.split("=", 1) for item in args)
+        self.assertEqual(set(env), {
+            "PORT", "PORTS", "XDG_CACHE_HOME", "SSL_CERT_FILE",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+        })
+        self.assertIn(f"BindPaths=/run/veritee/native/cache:{env['XDG_CACHE_HOME']}\n", unit)
+        self.assertIn(f"ReadWritePaths={env['XDG_CACHE_HOME']}\n", unit)
+        self.assertIn(f"BindReadOnlyPaths={env['SSL_CERT_FILE']}\n", unit)
+        network = yaml.safe_load(files["docker-compose.yml"])["networks"]["constrained-app"]
+        gateway = network["ipam"]["config"][0]["gateway"]
+        for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+            self.assertEqual(env[key], f"http://{gateway}:{native_app.APP_PROXY_PORT}")
+
+    def test_aliases_are_measured_and_replay_in_canonical_order(self):
+        aliases = {"SERVER_PORT": "PORT", "SERVER_CACHE": "XDG_CACHE_HOME", "SERVER_PORTS": "PORTS"}
+        def render(mapping):
+            self.meta.write_text(json.dumps({**PROJECT, "app_binary": {**BINARY, "env_aliases": mapping}}))
+            metadata = self.validate()["shipped_metadata"]
+            return canonical(metadata), native_app.platform_files(RECIPE, metadata["app_binary"], CADDY)
+
+        measured, files = render(aliases)
+        self.assertEqual((measured, files), render(dict(reversed(list(aliases.items())))))
+        self.assertEqual(json.loads(measured)["app_binary"]["env_aliases"], aliases)
+        unit = files["veritee-app.service"]
+        self.assertIn(b" SERVER_PORT=9000 ", unit)
+        self.assertIn(b" SERVER_PORTS=9000,9001", unit)
+        self.assertIn(b" SERVER_CACHE=/var/cache/app", unit)
+        default, default_files = render({})
+        self.assertNotIn("env_aliases", json.loads(default)["app_binary"])
+        self.assertNotEqual(default_files["veritee-app.service"], unit)
+
+    def test_aliases_cannot_inject_values_or_override_the_platform(self):
+        for aliases in (None, [], {"X": ["PORT"]}, {"X": "HTTPS_PROXY"}, {"X": "/host/path"},
+                        {"ONE": "PORT", "TWO": "PORT"}, {"X": "OTHER", "OTHER": "PORT"},
+                        *({name: "PORT"} for name in ("", "X=1", "X Y", "X\n", "X%p", "X$A", "A"*65,
+                            "HTTP_PROXY", "no_proxy", "SSL_CERT_FILE", "PORT", "HOME", "PATH", "LD_PRELOAD"))):
+            with self.subTest(aliases=aliases), self.assertRaisesRegex(ValueError, "env_aliases"):
+                native_app.descriptor({"app_binary": {**BINARY, "env_aliases": aliases}})
 
     def test_default_routes_and_approved_secrets(self):
         project = copy.deepcopy(PROJECT)

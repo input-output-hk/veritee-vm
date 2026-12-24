@@ -6,12 +6,14 @@ from urllib.parse import urlsplit
 
 
 if __package__:
-    from .proxy_policy import validate_proxy_allowed_paths
+    from .proxy_policy import APP_PROXY_GATEWAY, APP_PROXY_PORT, validate_proxy_allowed_paths
 else:  # Measured setup installs the same two modules side by side.
-    from proxy_policy import validate_proxy_allowed_paths
+    from proxy_policy import APP_PROXY_GATEWAY, APP_PROXY_PORT, validate_proxy_allowed_paths
 
 
 APP_IP = "172.30.255.3"
+CACHE_DIR = "/var/cache/app"
+CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 DIGEST = r"[0-9a-f]{64}"
 ACR_REPOSITORY = r"[a-z0-9]{5,50}\.azurecr\.io(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+"
 MAX_BINARY = 256 * 1024 * 1024
@@ -38,7 +40,7 @@ def descriptor(metadata):
     binary = metadata.get("app_binary")
     if not isinstance(binary, dict):
         raise ValueError("app_binary must be an object")
-    source = binary.keys() - {"ports", "routes"}
+    source = binary.keys() - {"ports", "routes", "env_aliases"}
     if source == {"url", "sha256"}:
         https_host(binary["url"])
         if not isinstance(binary["sha256"], str) or not re.fullmatch(DIGEST, binary["sha256"]):
@@ -49,7 +51,8 @@ def descriptor(metadata):
         ):
             raise ValueError("app_binary.artifact must pin an ACR repository by manifest digest")
     else:
-        raise ValueError("Specify only artifact or url and sha256 in app_binary, with ports and optional routes")
+        raise ValueError("app_binary needs one source (artifact or url and sha256) and ports. "
+                         "Only routes and env_aliases are optional.")
 
     ports = binary.get("ports")
     if (not isinstance(ports, list) or not ports
@@ -65,7 +68,37 @@ def descriptor(metadata):
             raise ValueError("Native routes must be literal paths")
         if type(target) is not int or target not in ports:
             raise ValueError("Native route must select a declared port")
-    return {**binary, "routes": routes}
+    application_environment(binary)
+    normalized = {**binary, "routes": routes}
+    if not normalized.get("env_aliases"):
+        normalized.pop("env_aliases", None)
+    return normalized
+
+
+def application_environment(binary):
+    """Build the complete execve environment without consulting the host."""
+    ports = binary["ports"]
+    values = {"PORT": str(ports[0]), "PORTS": ",".join(map(str, ports)), "XDG_CACHE_HOME": CACHE_DIR}
+    proxy = f"http://{APP_PROXY_GATEWAY}:{APP_PROXY_PORT}"
+    env = {**values, "SSL_CERT_FILE": CA_BUNDLE}
+    for key, value in (("HTTP_PROXY", proxy), ("HTTPS_PROXY", proxy), ("NO_PROXY", "127.0.0.1,localhost,::1")):
+        env[key] = env[key.lower()] = value
+
+    # Only names enter the unit from metadata. Values always come from the
+    # measured ports or the private cache, never from project-supplied text.
+    aliases = binary.get("env_aliases", {})
+    if not isinstance(aliases, dict):
+        raise ValueError("app_binary.env_aliases must be an object")
+    for name in sorted(aliases):
+        source = aliases[name]
+        if (not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", name) or name in env
+                or name in {"PATH", "HOME", "TMPDIR", "IFS", "ENV", "BASH_ENV", "GCONV_PATH"}
+                or name.startswith("LD_")):
+            raise ValueError("Invalid or reserved app_binary.env_aliases name")
+        if not isinstance(source, str) or source not in values:
+            raise ValueError("env_aliases can alias PORT, PORTS or XDG_CACHE_HOME once each")
+        env[name] = values.pop(source)
+    return env
 
 
 def validate_caddy(template, supplied):
@@ -98,8 +131,9 @@ def caddy_routes(binary):
 def platform_files(recipe: Path, binary, caddy, secrets=None):
     validate_caddy((recipe / "Caddyfile.template").read_bytes(), caddy)
     unit = (recipe / "veritee-app.service").read_text(encoding="utf-8")
-    unit = unit.replace("{{PORT}}", str(binary["ports"][0]))
-    unit = unit.replace("{{PORTS}}", ",".join(map(str, binary["ports"])))
+    unit = unit.replace("{{CACHE_DIR}}", CACHE_DIR).replace("{{CA_BUNDLE}}", CA_BUNDLE)
+    environment = application_environment(binary)
+    unit = unit.replace("{{APP_ENV}}", " ".join(f"{key}={value}" for key, value in environment.items()))
     mounts = []
     for name in (secrets or {}).get("secret_names", []):
         mounts.append(f"BindReadOnlyPaths=/run/veritee/startup-secrets/{name}:/run/secrets/{name}")
