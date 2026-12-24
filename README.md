@@ -168,6 +168,53 @@ with the `application_root_hash` Veritee recorded in `local-azure-snp/pcrs.json`
 Differences in archive bytes, file permissions, or startup scripts can make
 that check fail even when the image digest matches.
 
+### Native application preview
+
+A native project contains `metadata.json` and `run.d/Caddyfile.template`. Copy the
+[platform template](veritee-os/native/Caddyfile.template) and replace only
+`{{ATTESTATION_HOST}}` and `{{API_HOST}}`. Keep the usual app name, description,
+pinned base OS and network policy. Use `app_binary` in place of `app_container_image`.
+
+```json
+{
+  "name": "Example App",
+  "description": "Example HTTP service",
+  "base_os_image": "myregistry.azurecr.io/base-os@sha256:<os-image-digest>",
+  "app_binary": {
+    "url": "https://releases.example.org/example-app/v1/server",
+    "sha256": "<binary-digest>",
+    "ports": [9000, 9001],
+    "routes": {"/status": 9001}
+  },
+  "outbound": [{"host": "api.example.org", "ports": [443]}],
+  "proxy_allowed_paths": ["/status", "/echo"]
+}
+```
+
+Replace each digest with 64 lowercase hex characters. The executable must
+be a static Linux x86-64 ELF. It runs under systemd and
+receives `PORT` and `PORTS`. Bind to `0.0.0.0` inside the private namespace.
+Caddy forwards exact `/status` requests to 9001 and other paths to 9000. Return
+HTTP 200 on `GET /ready` on the first port when all listeners are ready.
+The attested proxy still requires `proxy_allowed_paths`. Caddy and guest
+attestation stay in Docker.
+
+```sh
+veritee validate-dapp --app-dir ./example-app --tls-mode internal
+export VERITEE_NATIVE_DOWNLOAD_HOSTS=releases.example.org
+veritee build-app-disk --app-dir ./example-app --tls-mode internal
+```
+
+Validation is local. The disk build downloads and checks the executable.
+Allow each redirect host explicitly in the comma-separated host list.
+For a single-file ACR artifact,
+replace `url` and `sha256` with `"artifact": "myregistry.azurecr.io/examples/native-app@sha256:<manifest-digest>"`
+and set `VERITEE_NATIVE_ACR_REPOSITORIES=myregistry.azurecr.io/examples/native-app`.
+
+Full deployment and registration need an approved OS with the native launcher
+and a matching Warden. The CLI compares build inputs against the OS release's
+Git tree, which must be available locally.
+
 ## Terminology
 
 | Term | Meaning |

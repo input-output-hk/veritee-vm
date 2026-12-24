@@ -250,15 +250,19 @@ def proxy_environment(proxy_url: str) -> dict[str, str]:
     )
     return environment
 
-def stage_application(source: Path) -> tuple[dict, Path]:
+def stage_application(source: Path) -> tuple[dict, Path | None]:
     metadata_path = source / "metadata.json"
     metadata = json.loads(metadata_path.read_text())
     validate_proxy_allowed_paths(metadata)
     policy_preview = policy_from_metadata(metadata)
-    compose_services = validate_compose_file(
-        source / "run.d/docker-compose.yml",
-        allow_warden_host_access=(policy_preview["profile"] == "warden"),
-    )
+    if "app_binary" in metadata:
+        import native_runtime
+        files, tls = native_runtime.verified_files(source, metadata)
+    else:
+        compose_services = validate_compose_file(
+            source / "run.d/docker-compose.yml",
+            allow_warden_host_access=(policy_preview["profile"] == "warden"),
+        )
     policy = install_from_metadata(metadata_path)
     print(
         "Installed measured outbound policy "
@@ -266,6 +270,10 @@ def stage_application(source: Path) -> tuple[dict, Path]:
         f"{len(policy['platform_outbound'])} platform rule(s))"
     )
     start_egress_proxies()
+
+    if "app_binary" in metadata:
+        native_runtime.stage(source, RUN_DIR, metadata, files, tls)
+        return metadata, None
 
     subprocess.check_call(
         [str(source / "setup.d/main")], env=proxy_environment(HOST_APP_PROXY_URL)
@@ -291,6 +299,10 @@ def main(*, debug: bool = False):
         metadata, compose_override = stage_application(source)
 
     run_environment = proxy_environment(PLATFORM_PROXY_URL)
+    if compose_override is None:
+        import native_runtime
+        native_runtime.launch(RUN_DIR, metadata, run_environment)
+        return
     run_environment["COMPOSE_FILE"] = (
         f"docker-compose.yml:{compose_override.name}"
     )

@@ -1,0 +1,55 @@
+[Unit]
+Description=Veritee native application
+Requires=temenos-egress-proxy@app.service
+BindsTo=docker.service
+After=docker.service temenos-egress-proxy@app.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=veritee-app
+Group=veritee-app
+RootDirectory=/run/veritee/native/root
+RootDirectoryStartOnly=yes
+NetworkNamespacePath=/run/netns/veritee-app
+BindReadOnlyPaths=/etc/ssl/certs/ca-certificates.crt
+BindPaths=/run/veritee/native/params:/var/cache/midnight/zk-params
+{{SECRET_MOUNTS}}
+# Fixed OS helpers run outside the app root. Reinstall the private namespace
+# filters on every start, and publish attested routes only after readiness.
+ExecStartPre=+/usr/bin/python3 /opt/measured_setup/native_runtime.py prepare
+ExecStartPost=+/usr/bin/python3 /opt/measured_setup/native_runtime.py ready
+ExecStopPost=+/usr/bin/python3 /opt/measured_setup/native_runtime.py stop
+TimeoutStartSec=180
+# Only the fixed name=value arguments below reach the application environment.
+ExecStart=/bin/launch PORT={{PORT}} PORTS={{PORTS}} MIDNIGHT_PROOF_SERVER_PORT={{PORT}} \
+    MIDNIGHT_PP=/var/cache/midnight/zk-params SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    HTTP_PROXY=http://172.30.255.1:18080 HTTPS_PROXY=http://172.30.255.1:18080 \
+    http_proxy=http://172.30.255.1:18080 https_proxy=http://172.30.255.1:18080 \
+    NO_PROXY=127.0.0.1,localhost,::1 no_proxy=127.0.0.1,localhost,::1
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ReadWritePaths=/var/cache/midnight/zk-params
+NoExecPaths=/
+ExecPaths=/bin

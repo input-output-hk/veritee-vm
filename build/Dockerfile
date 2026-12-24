@@ -87,6 +87,10 @@ RUN curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/
 
 ENV PATH="/root/.cargo/bin:${PATH}"
 
+FROM guest-rust-builder AS native-launcher
+COPY veritee-os/native/launch.c /build/launch.c
+RUN cc -static -Os -s -o /build/launch /build/launch.c
+
 FROM guest-rust-builder AS attestation-server
 RUN apt-get install --no-install-recommends -y \
     pkg-config=2.5.1-4 libssl-dev=3.5.5-1ubuntu3.8 libtss2-dev=4.1.3-6 \
@@ -132,6 +136,9 @@ COPY veritee-os/mkosi/rootfs /rootfs
 COPY --from=verified-docker-apt /workdir/docker-packages /docker-packages
 COPY veritee-os/measured_setup/main.py veritee-os/measured_setup/app_disk.py veritee-os/measured_setup/egress.py /rootfs/mkosi.extra/opt/measured_setup/
 COPY cli/veritee/proxy_policy.py /rootfs/mkosi.extra/opt/measured_setup/proxy_policy.py
+COPY cli/veritee/canonical_json.py cli/veritee/native_app.py cli/veritee/startup_secrets.py veritee-os/measured_setup/native_runtime.py veritee-os/measured_setup/native_network.py /rootfs/mkosi.extra/opt/measured_setup/
+COPY veritee-os/native/Caddyfile.template veritee-os/native/docker-compose.yml veritee-os/native/veritee-app.service veritee-os/app-disk/run.d/main /rootfs/mkosi.extra/opt/measured_setup/native/
+COPY --from=native-launcher /build/launch /rootfs/mkosi.extra/opt/measured_setup/native/launch
 COPY --chmod=0755 --from=attestation-server /build/attestation_server/target/release/attestation_server /rootfs/mkosi.extra/usr/local/bin/attestation_server
 COPY --chmod=0755 --from=egress-proxy /build/egress_proxy/target/release/temenos-egress-proxy /rootfs/mkosi.extra/usr/local/bin/temenos-egress-proxy
 COPY services/azure-provisioning.service services/attestation_server.service /rootfs/mkosi.extra/etc/systemd/system/

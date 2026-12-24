@@ -254,6 +254,7 @@ jobs:
       - name: Test native builder and CLI commands
         run: |
           python -m unittest discover -s cli/tests -p 'test_build.py' -v
+          python -m unittest discover -s cli/tests -p 'test_native_app.py' -v
           python -m unittest discover -s cli/tests -p 'test_veritee_cli.py' -v
 
       - name: Test measured proxy route policy
