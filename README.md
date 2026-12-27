@@ -194,8 +194,8 @@ pinned base OS and network policy. Use `app_binary` in place of `app_container_i
 
 Replace each digest with 64 lowercase hex characters. Use a static Linux x86-64
 ELF. The executable runs under systemd and receives `PORT` (the first port),
-`PORTS` (the comma-separated list) and `XDG_CACHE_HOME` (a private RAM cache
-that survives service restarts and clears on reboot).
+`PORTS` (the comma-separated list) and `XDG_CACHE_HOME` (a private 256 MiB
+tmpfs at `/var/cache/app` that survives service restarts and clears on reboot).
 
 If the binary expects different variable names, `env_aliases` gives each of
 those three values an optional additional name. Here `SERVER_PORT` receives
@@ -204,8 +204,10 @@ aliases are measured. Veritee supplies the proxy and CA settings. Use startup
 secrets for sensitive values.
 
 Bind to `0.0.0.0` inside the private namespace.
-Caddy forwards exact `/status` requests to 9001 and other paths to 9000. Return
-HTTP 200 on `GET /ready` on the first port when all listeners are ready.
+Caddy forwards exact `/status` requests to 9001, preserving the query string.
+Other paths go to 9000. Return HTTP 200 on `GET /health` on the first port
+once all listeners are ready. Veritee probes it once per start, retrying
+until success or the 180-second startup timeout.
 The attested proxy still requires `proxy_allowed_paths`. Caddy and guest
 attestation stay in Docker.
 

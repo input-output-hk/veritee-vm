@@ -19,6 +19,43 @@ from proxy_policy import PROXY_POLICY_PATH, install_proxy_policy
 RECIPE = Path("/opt/measured_setup/native")
 STATE = Path("/run/veritee/native")
 UNIT = "veritee-app.service"
+CACHE_MIB = 256
+
+
+def require_tmpfs(path):
+    if subprocess.check_output(["stat", "-f", "-c", "%T", path], text=True).strip() != "tmpfs":
+        raise RuntimeError(f"Native application requires tmpfs at {path}")
+
+
+def check_cache():
+    """Require the dedicated cache mount on every start, including restarts."""
+    cache = STATE / "cache"
+    info = cache.lstat()
+    if not stat.S_ISDIR(info.st_mode) or not cache.is_mount():
+        raise RuntimeError("Missing native application cache mount")
+    require_tmpfs(cache)
+    user = pwd.getpwnam("veritee-app")
+    if (stat.S_IMODE(info.st_mode) != 0o700
+            or (info.st_uid, info.st_gid) != (user.pw_uid, user.pw_gid)):
+        raise RuntimeError("Invalid native application cache permissions")
+    fs = os.statvfs(cache)
+    flags = os.ST_NOEXEC | os.ST_NOSUID | os.ST_NODEV
+    if (fs.f_blocks * fs.f_frsize != CACHE_MIB * 1024 * 1024
+            or fs.f_flag & flags != flags or fs.f_flag & os.ST_RDONLY):
+        raise RuntimeError("Invalid native application cache size or mount flags")
+
+
+def mount_cache():
+    # Keep one bounded tmpfs per boot, independent of the unit's mount namespace.
+    cache = STATE / "cache"
+    cache.mkdir(mode=0o700, exist_ok=True)
+    if cache.is_symlink():
+        raise RuntimeError("Invalid native application cache directory")
+    if not cache.is_mount():
+        user = pwd.getpwnam("veritee-app")
+        options = f"size={CACHE_MIB}M,nodev,nosuid,noexec,mode=0700,uid={user.pw_uid},gid={user.pw_gid}"
+        subprocess.run(["mount", "-t", "tmpfs", "-o", options, "tmpfs", cache], check=True)
+    check_cache()
 
 
 def verified_files(source, metadata):
@@ -44,12 +81,11 @@ def verified_files(source, metadata):
 
 
 def stage(source, run_dir, metadata, files, tls):
-    # Only the OS launcher runs as root. Never copy a project's setup or run script.
+    # Only measured setup stages files as root. The launcher runs as veritee-app.
     if (Path("/run/systemd/system") / UNIT).exists():
         subprocess.run(["systemctl", "stop", UNIT], check=True)
     STATE.mkdir(parents=True, exist_ok=True)
-    if subprocess.check_output(["stat", "-f", "-c", "%T", STATE], text=True).strip() != "tmpfs":
-        raise RuntimeError("Native application requires tmpfs")
+    require_tmpfs(STATE)
     root = STATE / "root"
     if root.exists():
         shutil.rmtree(root)
@@ -57,10 +93,7 @@ def stage(source, run_dir, metadata, files, tls):
     for src, dst in ((source / "bin/app", "app"), (RECIPE / "launch", "launch")):
         shutil.copyfile(src, root / "bin" / dst)
         (root / "bin" / dst).chmod(0o555)
-    user = pwd.getpwnam("veritee-app")
-    cache = STATE / "cache"
-    cache.mkdir(mode=0o700, exist_ok=True)
-    os.chown(cache, user.pw_uid, user.pw_gid)
+    mount_cache()
     (STATE / "metadata.json").write_bytes(canonical(metadata).encode())
     (STATE / UNIT).write_bytes(files[UNIT])
 
@@ -89,8 +122,10 @@ def launch(run_dir, metadata, environment):
 
 
 def service_step(action):
-    if action == "stop":
+    if action in ("prepare", "stop"):
+        # A failed pre-start check must leave no policy from the previous run.
         PROXY_POLICY_PATH.unlink(missing_ok=True)
+    if action == "stop":
         return
     metadata = read_json((STATE / "metadata.json").read_bytes())
     if action == "secrets":
@@ -99,11 +134,12 @@ def service_step(action):
     binary = native_app.descriptor(metadata)
     container, mac = native_network.caddy_endpoint()
     if action == "prepare":
-        PROXY_POLICY_PATH.unlink(missing_ok=True)
+        check_cache()
         native_network.apply_filters(binary, mac)
     elif action == "ready":
-        url = f"http://{native_app.APP_IP}:{binary['ports'][0]}/ready"
-        # Use the OS curl from Caddy's network namespace. A redirect is not ready.
+        url = f"http://{native_app.APP_IP}:{binary['ports'][0]}/health"
+        # The unit bounds this one-time startup check with TimeoutStartSec.
+        # Only a direct HTTP 200 from Caddy's network publishes the policy.
         while True:
             pid = int(subprocess.check_output(
                 ["docker", "inspect", "--format", "{{.State.Pid}}", container], text=True

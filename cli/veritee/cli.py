@@ -5201,8 +5201,17 @@ def register_app(
         except (ValueError, KeyError, UnicodeError) as error:
             raise DeployerException(f"Registration preflight failed: {error}") from error
     if "app_binary" in metadata:
-        raw = read_json(metadata_json)
-        if canonical(raw) != metadata_json or raw.get("app_binary") != metadata["app_binary"]:
+        # A rebuild receives the packaged bytes. Reapplying the TLS, outbound
+        # and secret settings must leave those bytes unchanged.
+        try:
+            shipped = prepare_shipped_metadata(
+                read_json(metadata_json), tls_mode=tls_mode, tls_keyvault_name=None,
+            )
+            shipped["app_binary"] = native_app.descriptor(shipped)
+            replay = canonical(shipped)
+        except ValueError as error:
+            raise DeployerException(f"Invalid native registration metadata: {error}") from error
+        if replay != metadata_json or shipped["app_binary"] != metadata["app_binary"]:
             raise DeployerException("Native registration requires the canonical packaged metadata")
         hosts = register_caddyfile_hosts(app_source_dir)
         if (attestation_domain_name.lower() != hosts[0].lower() or

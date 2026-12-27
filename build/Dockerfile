@@ -137,6 +137,7 @@ COPY --from=verified-docker-apt /workdir/docker-packages /docker-packages
 COPY veritee-os/measured_setup/main.py veritee-os/measured_setup/app_disk.py veritee-os/measured_setup/egress.py /rootfs/mkosi.extra/opt/measured_setup/
 COPY cli/veritee/proxy_policy.py /rootfs/mkosi.extra/opt/measured_setup/proxy_policy.py
 COPY cli/veritee/canonical_json.py cli/veritee/native_app.py cli/veritee/startup_secrets.py veritee-os/measured_setup/native_runtime.py veritee-os/measured_setup/native_network.py /rootfs/mkosi.extra/opt/measured_setup/
+COPY veritee-os/native/veritee-app.conf /rootfs/mkosi.extra/usr/lib/sysusers.d/
 COPY veritee-os/native/Caddyfile.template veritee-os/native/docker-compose.yml veritee-os/native/veritee-app.service veritee-os/app-disk/run.d/main /rootfs/mkosi.extra/opt/measured_setup/native/
 COPY --from=native-launcher /build/launch /rootfs/mkosi.extra/opt/measured_setup/native/launch
 COPY --chmod=0755 --from=attestation-server /build/attestation_server/target/release/attestation_server /rootfs/mkosi.extra/usr/local/bin/attestation_server

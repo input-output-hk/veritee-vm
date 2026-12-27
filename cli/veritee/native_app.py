@@ -117,12 +117,14 @@ def validate_caddy(template, supplied):
 
 
 def caddy_routes(binary):
-    # Caddy's ordinary path matcher ignores case. Match the raw path before
-    # the query string on both ingress listeners without rewriting the URI.
+    # Caddy's path matcher ignores case. The path placeholder is decoded, so
+    # also require a literal spelling on the wire. Leave the query untouched.
     lines = []
     for i, (path, port) in enumerate(sorted(binary["routes"].items())):
-        uri = "{http.request.orig_uri}"
-        lines.append(f'@r{i} expression `{uri} == "{path}" || {uri}.startsWith("{path}?")`')
+        lines.append(
+            f'@r{i} expression `{{http.request.orig_uri.path}} == "{path}"'
+            ' && !{http.request.orig_uri}.matches("^[^?]*%")`'
+        )
         lines.append(f"reverse_proxy @r{i} {APP_IP}:{port}")
     lines.append(f"reverse_proxy {APP_IP}:{binary['ports'][0]}")
     return "\n\t".join(lines).encode("ascii")

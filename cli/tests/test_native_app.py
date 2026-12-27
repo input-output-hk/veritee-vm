@@ -49,10 +49,10 @@ class NativeAppTests(unittest.TestCase):
         self.caddy = self.app / "run.d/Caddyfile.template"
         self.caddy.write_bytes(CADDY)
 
-    def validate(self):
+    def validate(self, tls_mode="internal", vault=None):
         return cli.validate_dapp_packaging(
-            self.app, cli.load_app_source_metadata(self.app), tls_mode="internal",
-            tls_keyvault_name=None, guest_image=cli.DEFAULT_GUEST_ATTESTATION_IMAGE,
+            self.app, cli.load_app_source_metadata(self.app), tls_mode=tls_mode,
+            tls_keyvault_name=vault, guest_image=cli.DEFAULT_GUEST_ATTESTATION_IMAGE,
         )
 
     def test_validate_dapp_offline(self):
@@ -127,6 +127,45 @@ class NativeAppTests(unittest.TestCase):
         self.meta.write_text(json.dumps(modified))
         self.assertNotEqual(stage(), files)
 
+    def test_canonical_bytes_after_tls_outbound_and_secret_normalization(self):
+        project = copy.deepcopy(PROJECT)
+        project["outbound"][0]["ports"] = [8443, 443]
+        project["app_binary"].pop("routes")
+        project["app_binary"]["env_aliases"] = {}
+        project["startup_secrets"] = {
+            "provider": "azure_key_vault", "vault_name": "app-data", "secret_names": ["node-token"],
+        }
+        self.meta.write_text(json.dumps(project, indent=4) + "\n")
+        shipped = self.validate("azure_vault", "app-tls")["shipped_metadata"]
+        self.assertEqual(shipped["outbound"][0]["ports"], [443, 8443])
+        self.assertEqual(shipped["tls_keyvault_name"], "app-tls")
+        self.assertTrue({"app-tls.vault.azure.net", "app-data.vault.azure.net"} <=
+                        {entry["host"] for entry in shipped["platform_outbound"]})
+        self.assertEqual(shipped["app_binary"]["routes"], {})
+        self.assertNotIn("env_aliases", shipped["app_binary"])
+        packaged = cli.write_app_metadata(self.root, shipped).read_bytes()
+        self.assertEqual(packaged, canonical(shipped).encode("utf-8"))
+        self.meta.write_bytes(packaged)
+        replay = self.validate("azure_vault")
+        with mock.patch.object(native_fetch, "fetch"), cli.prepared_native_source(self.app, replay) as (app, _):
+            self.assertEqual((Path(app) / "metadata.json").read_bytes(), packaged)
+
+    def test_exact_path_and_network_pins_on_both_listeners(self):
+        files = native_app.platform_files(RECIPE, BINARY, CADDY)
+        caddy = files["Caddyfile.native"]
+        self.assertEqual(caddy.count(b'{http.request.orig_uri.path} == "/status"'), 2)
+        self.assertEqual(caddy.count(b'!{http.request.orig_uri}.matches("^[^?]*%")'), 2)
+        compose = yaml.safe_load(files["docker-compose.yml"])
+        network = compose["networks"]["constrained-app"]
+        self.assertTrue(network["internal"])
+        self.assertEqual(network["driver_opts"]["com.docker.network.bridge.name"], "br-vt-native")
+        self.assertEqual(network["ipam"]["config"], [{
+            "subnet": "172.30.255.0/24", "gateway": "172.30.255.1",
+            "aux_addresses": {"veritee-app": native_app.APP_IP},
+        }])
+        caddy_net = compose["services"]["caddy"]["networks"]["constrained-app"]
+        self.assertEqual(caddy_net["ipv4_address"], "172.30.255.2")
+
     def test_generic_environment_matches_the_mounts_and_egress_gateway(self):
         with mock.patch.dict(os.environ, {"HOME": "/host", "HTTP_PROXY": "http://host", "EXTRA": "host"}):
             files = native_app.platform_files(RECIPE, BINARY, CADDY)
@@ -140,6 +179,8 @@ class NativeAppTests(unittest.TestCase):
         self.assertIn(f"BindPaths=/run/veritee/native/cache:{env['XDG_CACHE_HOME']}\n", unit)
         self.assertIn(f"ReadWritePaths={env['XDG_CACHE_HOME']}\n", unit)
         self.assertIn(f"BindReadOnlyPaths={env['SSL_CERT_FILE']}\n", unit)
+        self.assertIn("RootDirectory=/run/veritee/native/root\n", unit)
+        self.assertIn("RootDirectoryStartOnly=yes\n", unit)
         network = yaml.safe_load(files["docker-compose.yml"])["networks"]["constrained-app"]
         gateway = network["ipam"]["config"][0]["gateway"]
         for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
@@ -198,6 +239,7 @@ class NativeAppTests(unittest.TestCase):
         profile = self.validate()["profile"]
         self.assertEqual(profile["rebuild"]["fixed_files"], {})
         files = profile["rebuild"]["native_files"]
+        self.assertIn("veritee-os/native/veritee-app.conf", files)
         for name in files:
             target = repository / name
             target.parent.mkdir(exist_ok=True, parents=True)
@@ -250,6 +292,22 @@ class NativeAppTests(unittest.TestCase):
             result = CliRunner().invoke(cli.app, arguments)
             self.assertNotEqual(result.exit_code, 0)
             post.assert_called_once()
+
+    def test_registration_rejects_canonical_json_with_missing_platform_rules(self):
+        # This is valid JCS, but packaging would add platform_outbound.
+        shipped = self.validate()["shipped_metadata"]
+        del shipped["platform_outbound"]
+        metadata = cli.write_app_metadata(self.root, shipped)
+        snapshot = {"build_recipe": {"rebuild": {"native_files": {"recipe": DIGEST}}},
+                    "os_release_version": "test", "os_key": DIGEST}
+        with mock.patch.object(packaging_validation, "verify_snapshot", return_value=snapshot), \
+                mock.patch.object(cli, "resolve_app_key") as key, \
+                mock.patch.object(cli, "post_warden_json_response") as post:
+            with self.assertRaisesRegex(cli.DeployerException, "canonical packaged metadata"):
+                cli.register_app(metadata_path=metadata, app_dir=self.app, tls_mode="internal",
+                                 endpoint="https://warden.example/dapps/register", address="203.0.113.10")
+            key.assert_not_called()
+            post.assert_not_called()
 
     def test_native_image_export_only_uses_platform_images(self):
         script = (ROOT / "build/app-disk.sh").read_text()

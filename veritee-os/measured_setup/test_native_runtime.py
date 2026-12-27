@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -8,6 +10,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "cli/veritee"))
+import main as measured_setup
 import native_app
 import native_network
 import native_runtime
@@ -42,6 +45,35 @@ class NativeRuntimeTests(unittest.TestCase):
         self.files = native_app.platform_files(RECIPE, BINARY, template)
         for name, data in self.files.items():
             (self.run_dir / name).write_bytes(data)
+
+    def test_native_launch_follows_boot_check_and_app_disk_measurement(self):
+        root = bytes(range(32))
+        zero = bytes(32)
+        calls = mock.Mock()
+        calls.read_pcr.side_effect = [zero, zero, measured_setup.expected_setup_pcr(root)]
+        disk = mock.Mock()
+        disk.root_hash.return_value = root
+        disk.mounted.return_value = nullcontext(self.source)
+        with mock.patch.multiple(
+            measured_setup,
+            EFI_VARIABLES_DIR=self.source,
+            ROOT_HASH_FILE=self.source / "root_hash",
+            PROXY_POLICY_PATH=self.source / "policy",
+            AppDisk=mock.Mock(return_value=disk),
+            read_pcr=calls.read_pcr,
+            tpm_extend_pcr=calls.extend,
+            stage_application=mock.Mock(return_value=(self.metadata, None)),
+        ), mock.patch.object(Path, "is_mount", return_value=True), \
+                mock.patch.object(native_runtime, "launch", calls.launch):
+            measured_setup.main()
+        self.assertEqual(calls.mock_calls, [
+            mock.call.read_pcr(12),
+            mock.call.read_pcr(15),
+            mock.call.extend(15, root),
+            mock.call.extend(15, zero),
+            mock.call.read_pcr(15),
+            mock.call.launch(measured_setup.RUN_DIR, self.metadata, mock.ANY),
+        ])
 
     def test_guest_compares_the_disk_to_the_os_recipe(self):
         app = self.source / "bin/app"
@@ -78,10 +110,63 @@ class NativeRuntimeTests(unittest.TestCase):
             self.assertEqual(sleep.call_count, 3)
             for call in run.call_args_list:
                 self.assertIn("--net=/proc/1234/ns/net", call.args[0])
-                self.assertEqual(call.args[0][-1], "http://172.30.255.3:9000/ready")
+                self.assertIn("--noproxy", call.args[0])
+                self.assertNotIn("--location", call.args[0])
+                self.assertEqual(call.args[0][-1], "http://172.30.255.3:9000/health")
         native_runtime.PROXY_POLICY_PATH.touch()
         native_runtime.service_step("stop")
         self.assertFalse(native_runtime.PROXY_POLICY_PATH.exists())
+
+    def test_cache_is_mounted_once_and_rechecked_on_restart(self):
+        cache = self.source / "cache"
+        user = mock.Mock(pw_uid=os.getuid(), pw_gid=os.getgid())
+        flags = os.ST_NOEXEC | os.ST_NOSUID | os.ST_NODEV
+        fs = mock.Mock(f_blocks=65536, f_frsize=4096, f_flag=flags)
+        with mock.patch.object(native_runtime.pwd, "getpwnam", return_value=user), \
+                mock.patch.object(Path, "is_mount", side_effect=[False, True, True, True]), \
+                mock.patch.object(subprocess, "run") as mount, \
+                mock.patch.object(subprocess, "check_output", return_value="tmpfs\n"), \
+                mock.patch.object(os, "statvfs", return_value=fs) as inspect:
+            native_runtime.mount_cache()
+            (cache / "data").write_bytes(b"warm")
+            native_runtime.mount_cache()
+            mount.assert_called_once_with([
+                "mount", "-t", "tmpfs", "-o",
+                f"size=256M,nodev,nosuid,noexec,mode=0700,uid={user.pw_uid},gid={user.pw_gid}",
+                "tmpfs", cache,
+            ], check=True)
+            self.assertEqual(inspect.call_count, 2)
+            self.assertEqual((cache / "data").read_bytes(), b"warm")
+
+    def test_bad_cache_prevents_start_and_clears_stale_policy(self):
+        cache = self.source / "cache"
+        cache.mkdir(mode=0o700)
+        user = mock.Mock(pw_uid=os.getuid(), pw_gid=os.getgid())
+        flags = os.ST_NOEXEC | os.ST_NOSUID | os.ST_NODEV
+        with mock.patch.object(native_network, "caddy_endpoint", return_value=("caddy", MAC)), \
+                mock.patch.object(native_network, "apply_filters") as filters, \
+                mock.patch.object(native_runtime.pwd, "getpwnam", return_value=user), \
+                mock.patch.object(Path, "is_mount") as mounted, \
+                mock.patch.object(subprocess, "check_output") as fs_type, \
+                mock.patch.object(os, "statvfs") as inspect:
+            for present, fstype, blocks, opts, mode in [
+                (False, "tmpfs", 65536, flags, 0o700),
+                (True, "ext4", 65536, flags, 0o700),
+                (True, "tmpfs", 131072, flags, 0o700),
+                (True, "tmpfs", 65536, flags & ~os.ST_NOEXEC, 0o700),
+                (True, "tmpfs", 65536, flags | os.ST_RDONLY, 0o700),
+                (True, "tmpfs", 65536, flags, 0o755),
+            ]:
+                with self.subTest(present=present, fstype=fstype, blocks=blocks, opts=opts, mode=mode):
+                    mounted.return_value = present
+                    fs_type.return_value = fstype
+                    inspect.return_value = mock.Mock(f_blocks=blocks, f_frsize=4096, f_flag=opts)
+                    cache.chmod(mode)
+                    native_runtime.PROXY_POLICY_PATH.touch()
+                    with self.assertRaises(RuntimeError):
+                        native_runtime.service_step("prepare")
+                    self.assertFalse(native_runtime.PROXY_POLICY_PATH.exists())
+            filters.assert_not_called()
 
     def test_guest_requires_unit_to_match_measured_environment_aliases(self):
         binary = {**BINARY, "env_aliases": {"SERVER_CACHE": "XDG_CACHE_HOME"}}
@@ -97,6 +182,25 @@ class NativeRuntimeTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "isolated"):
                     native_network.apply_filters(BINARY, MAC)
                 run.assert_not_called()
+
+    def test_bridge_requires_the_reserved_app_address_and_expected_gateway(self):
+        config = {"Subnet": "172.30.255.0/24", "Gateway": "172.30.255.1",
+                  "AuxiliaryAddresses": {"veritee-app": "172.30.255.3"}}
+        network = {
+            "Driver": "bridge", "Internal": True,
+            "Options": {"com.docker.network.bridge.name": "br-vt-native"},
+            "Containers": {"id": {"IPv4Address": "172.30.255.2/24", "MacAddress": MAC}},
+            "IPAM": {"Config": [config]},
+        }
+        with mock.patch.object(subprocess, "check_output", side_effect=[json.dumps([network]), "caddy\n"]):
+            self.assertEqual(native_network.caddy_endpoint(), ("id", MAC))
+        for change in ({"Gateway": "172.30.255.4"}, {"Subnet": "172.30.255.0/25"},
+                       {"AuxiliaryAddresses": {}}):
+            network["IPAM"]["Config"] = [{**config, **change}]
+            with self.subTest(change=change), mock.patch.object(
+                    subprocess, "check_output", return_value=json.dumps([network])):
+                with self.assertRaisesRegex(RuntimeError, "address allocation"):
+                    native_network.caddy_endpoint()
 
     def test_only_caddy_and_the_app_proxy_are_permitted(self):
         with mock.patch.object(os.path, "samefile", side_effect=[True, False]), \

@@ -20,9 +20,14 @@ def caddy_endpoint():
         ["docker", "network", "inspect", "veritee-native-app"]
     ))[0]
     endpoints = network["Containers"]
+    ipam = network["IPAM"]["Config"]
     if (network["Driver"] != "bridge" or not network["Internal"]
             or network["Options"]["com.docker.network.bridge.name"] != BRIDGE or len(endpoints) != 1):
         raise RuntimeError("Unexpected native app bridge")
+    if (len(ipam) != 1 or ipam[0].get("Subnet") != "172.30.255.0/24"
+            or ipam[0].get("Gateway") != APP_PROXY_GATEWAY
+            or ipam[0].get("AuxiliaryAddresses") != {NAMESPACE: APP_IP}):
+        raise RuntimeError("Unexpected native app bridge address allocation")
     container, endpoint = next(iter(endpoints.items()))
     mac = endpoint["MacAddress"]
     if (endpoint["IPv4Address"] != f"{CADDY}/24"
