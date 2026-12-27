@@ -6,8 +6,9 @@ Confidential VMs (AMD SEV-SNP). It is the VM layer of the Veritee protocol: the
 base OS image, the in-guest attestation server and egress proxy, and the
 `veritee` CLI that packages, deploys and registers DApps.
 
-An [experimental bare-metal profile](docs/operator-guide.md#self-hosted-amd-sev-snp)
-builds the guest OS for a self-hosted AMD SEV-SNP VM.
+The [experimental bare-metal profile](docs/operator-guide.md#self-hosted-amd-sev-snp)
+builds the guest OS and a separate launch image with OVMF and a guest vTPM
+for a self-hosted AMD SEV-SNP VM.
 
 Copyright 2026 Input Output Global, Inc. Original Veritee contributions are
 licensed under [Apache 2.0](LICENSE); third-party notices are in [NOTICE](NOTICE).

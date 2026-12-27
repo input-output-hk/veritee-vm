@@ -184,9 +184,32 @@ overlay both trees. Files under `mkosi/bare-metal/initrd/` and
 only into the guest root filesystem. Veritee renders templates after copying
 the overlays. To override a template, use the same relative `.j2` path.
 
-This step builds the OS only. Host setup, guest launch, DApp packaging,
-attestation and Warden registration are pending. A successful build alone
-cannot establish that a VM launched with SNP enabled.
+#### Build the launch image
+
+The launch image bundles OVMF with a pinned [COCONUT-SVSM development release](https://github.com/coconut-svsm/svsm/tree/1e148074562c5bfa7512317028bd647464682e57)
+that provides the vTPM inside the confidential guest. This profile boots
+from a local disk and omits the iSCSI boot driver.
+
+Build the launch image separately from the repository root. You can reuse
+it across guest OS builds.
+
+```bash
+docker buildx build --platform linux/amd64 --no-cache \
+  --file build/bare-metal/Dockerfile \
+  --output type=local,dest=local-bare-metal-snp/launch .
+(cd local-bare-metal-snp/launch && sha256sum --check SHA256SUMS)
+```
+
+The output includes `OVMF.fd`, `svsm-snp.igvm` and `launch-measurement.txt`.
+The build calculates the expected SNP `MEASUREMENT` for the QEMU/KVM recipe
+and checks it against [the pinned value](../build/bare-metal/expected-measurement.txt).
+The SHA-256 checksums cover the exported files.
+
+The launch measurement covers the SVSM and firmware. Linux, the initrd and
+the command line carrying the dm-verity root hash load separately. Verifying
+them requires a measured boot policy and a fresh quote from a vTPM bound to
+the guest. Hardware validation, host setup, DApp startup and Warden
+integration are still pending.
 
 ## Packaging a Deployable VM Image
 

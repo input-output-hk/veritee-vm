@@ -1,0 +1,34 @@
+{
+  "igvm": {
+    "qemu": {
+      "output": "svsm-snp.igvm",
+      "platforms": [
+        "snp"
+      ],
+      "policy": "0x30000",
+      "measure": "print",
+      "check-kvm": true
+    }
+  },
+  "kernel": {
+    "svsm": {
+      "features": "vtpm,uefivars",
+      "binary": false
+    },
+    "bldr": {
+      "manifest": "boot/bldr/Cargo.toml",
+      "binary": true,
+      "objcopy": "binary"
+    }
+  },
+  "firmware": {
+    "env": "FW_FILE"
+  },
+  "fs": {
+    "modules": {
+      "userinit": {
+        "path": "/init"
+      }
+    }
+  }
+}
