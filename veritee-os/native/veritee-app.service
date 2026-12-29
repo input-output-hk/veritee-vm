@@ -13,7 +13,7 @@ Group=veritee-app
 RootDirectory=/run/veritee/native/root
 RootDirectoryStartOnly=yes
 NetworkNamespacePath=/run/netns/veritee-app
-BindReadOnlyPaths={{CA_BUNDLE}}
+BindReadOnlyPaths={{CA_BUNDLE}}:{{CA_BUNDLE}}
 BindPaths=/run/veritee/native/cache:{{CACHE_DIR}}
 {{SECRET_MOUNTS}}
 # Fixed OS helpers run outside the app root. Reinstall the private namespace
@@ -31,6 +31,8 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 PrivateTmp=yes
 PrivateDevices=yes
+MountAPIVFS=yes
+BindLogSockets=no
 PrivateIPC=yes
 ProtectHome=yes
 ProtectSystem=strict
@@ -45,6 +47,6 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-ReadWritePaths={{CACHE_DIR}}
+ReadWritePaths=+{{CACHE_DIR}}
 NoExecPaths=/
 ExecPaths=/bin

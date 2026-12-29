@@ -194,8 +194,11 @@ pinned base OS and network policy. Use `app_binary` in place of `app_container_i
 
 Replace each digest with 64 lowercase hex characters. Use a static Linux x86-64
 ELF. The executable runs under systemd and receives `PORT` (the first port),
-`PORTS` (the comma-separated list) and `XDG_CACHE_HOME` (a private 256 MiB
+`PORTS` (the comma-separated list) and `XDG_CACHE_HOME` (a private 1 GiB
 tmpfs at `/var/cache/app` that survives service restarts and clears on reboot).
+The cache holds startup files together with the `k=20` and `k=21` parameters,
+but `k=23` alone is about 1.6 GB and will not fit. Validate the complete workload
+before choosing this recipe; the cache cap does not cover the process heap.
 
 If the binary expects different variable names, `env_aliases` gives each of
 those three values an optional additional name. Here `SERVER_PORT` receives

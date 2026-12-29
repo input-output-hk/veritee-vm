@@ -2,6 +2,7 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -121,7 +122,7 @@ class NativeRuntimeTests(unittest.TestCase):
         cache = self.source / "cache"
         user = mock.Mock(pw_uid=os.getuid(), pw_gid=os.getgid())
         flags = os.ST_NOEXEC | os.ST_NOSUID | os.ST_NODEV
-        fs = mock.Mock(f_blocks=65536, f_frsize=4096, f_flag=flags)
+        fs = mock.Mock(f_blocks=262144, f_frsize=4096, f_flag=flags)
         with mock.patch.object(native_runtime.pwd, "getpwnam", return_value=user), \
                 mock.patch.object(Path, "is_mount", side_effect=[False, True, True, True]), \
                 mock.patch.object(subprocess, "run") as mount, \
@@ -132,7 +133,7 @@ class NativeRuntimeTests(unittest.TestCase):
             native_runtime.mount_cache()
             mount.assert_called_once_with([
                 "mount", "-t", "tmpfs", "-o",
-                f"size=256M,nodev,nosuid,noexec,mode=0700,uid={user.pw_uid},gid={user.pw_gid}",
+                f"size=1024M,nodev,nosuid,noexec,mode=0700,uid={user.pw_uid},gid={user.pw_gid}",
                 "tmpfs", cache,
             ], check=True)
             self.assertEqual(inspect.call_count, 2)
@@ -150,12 +151,13 @@ class NativeRuntimeTests(unittest.TestCase):
                 mock.patch.object(subprocess, "check_output") as fs_type, \
                 mock.patch.object(os, "statvfs") as inspect:
             for present, fstype, blocks, opts, mode in [
-                (False, "tmpfs", 65536, flags, 0o700),
-                (True, "ext4", 65536, flags, 0o700),
+                (False, "tmpfs", 262144, flags, 0o700),
+                (True, "ext4", 262144, flags, 0o700),
+                (True, "tmpfs", 65536, flags, 0o700),
                 (True, "tmpfs", 131072, flags, 0o700),
-                (True, "tmpfs", 65536, flags & ~os.ST_NOEXEC, 0o700),
-                (True, "tmpfs", 65536, flags | os.ST_RDONLY, 0o700),
-                (True, "tmpfs", 65536, flags, 0o755),
+                (True, "tmpfs", 262144, flags & ~os.ST_NOEXEC, 0o700),
+                (True, "tmpfs", 262144, flags | os.ST_RDONLY, 0o700),
+                (True, "tmpfs", 262144, flags, 0o755),
             ]:
                 with self.subTest(present=present, fstype=fstype, blocks=blocks, opts=opts, mode=mode):
                     mounted.return_value = present
@@ -167,6 +169,44 @@ class NativeRuntimeTests(unittest.TestCase):
                         native_runtime.service_step("prepare")
                     self.assertFalse(native_runtime.PROXY_POLICY_PATH.exists())
             filters.assert_not_called()
+
+    def test_stage_creates_only_the_root_skeleton_and_executables(self):
+        (self.source / "bin").mkdir()
+        (self.source / "bin/app").write_bytes(b"fixture")
+        root = self.source / "root"
+        root.mkdir()
+        (root / "obsolete").touch()
+        run = self.source / "runtime"
+        original_copy = shutil.copyfile
+        def stage_copy(src, dst):
+            if src == RECIPE / "launch":
+                Path(dst).write_bytes(b"launcher fixture")
+            elif src == RECIPE / "main":
+                Path(dst).write_bytes(b"#!/bin/sh\n")
+            else:
+                original_copy(src, dst)
+        with mock.patch.object(native_runtime, "require_tmpfs"), \
+                mock.patch.object(native_runtime, "mount_cache"), \
+                mock.patch.object(subprocess, "run"), \
+                mock.patch.object(shutil, "copyfile", side_effect=stage_copy):
+            native_runtime.stage(self.source, run, self.metadata, self.files, b"internal\n")
+        self.assertFalse((root / "obsolete").exists())
+        for name in native_runtime.ROOT_DIRECTORIES:
+            self.assertTrue((root / name).is_dir(), name)
+            self.assertEqual((root / name).stat().st_mode & 0o7777,
+                             0o1777 if name in ("tmp", "var/tmp") else 0o755)
+        self.assertEqual({p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()},
+                         {"bin/app", "bin/launch"})
+        self.assertFalse((root / "run/secrets").exists())
+        self.assertFalse((root / "var/cache/app").exists())
+
+    def test_unit_explicitly_mounts_api_filesystems_and_binds(self):
+        unit = self.files["veritee-app.service"].decode()
+        for directive in ("MountAPIVFS=yes", "PrivateDevices=yes", "PrivateTmp=yes",
+                          "BindLogSockets=no", "ReadWritePaths=+/var/cache/app",
+                          "BindReadOnlyPaths=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt"):
+            self.assertIn(directive, unit)
+        self.assertNotIn("BindReadOnlyPaths=-", unit)
 
     def test_guest_requires_unit_to_match_measured_environment_aliases(self):
         binary = {**BINARY, "env_aliases": {"SERVER_CACHE": "XDG_CACHE_HOME"}}

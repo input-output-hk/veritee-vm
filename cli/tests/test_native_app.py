@@ -55,6 +55,66 @@ class NativeAppTests(unittest.TestCase):
             tls_keyvault_name=vault, guest_image=cli.DEFAULT_GUEST_ATTESTATION_IMAGE,
         )
 
+    def test_registration_vectors_match_the_warden(self):
+        fixture = json.loads((ROOT / "cli/tests/fixtures/native_registration.json").read_bytes())
+        self.assertEqual(canonical(fixture["metadata"]), fixture["canonical_metadata"])
+        self.assertEqual(native_app.descriptor(fixture["metadata"]), fixture["metadata"]["app_binary"])
+        actual = hashlib.sha256(canonical(fixture["id_source"]).encode()).hexdigest().upper()
+        self.assertEqual(actual, fixture["registration_id"])
+        docker = {key: value for key, value in fixture["id_source"].items() if key != "app_binary"}
+        docker["docker_image"] = fixture["docker_image"]
+        self.assertEqual(hashlib.sha256(json.dumps(docker, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":")).encode()).hexdigest().upper(), fixture["docker_registration_id"])
+
+    def test_warden_rebuild_rejects_metadata_drift_before_fetch(self):
+        validation = self.validate()
+        with self.assertRaisesRegex(cli.DeployerException, "unchanged canonical packaged"):
+            cli.validate_native_rebuild_inputs(self.app, validation, None, None, True)
+        self.meta.write_text(canonical(validation["shipped_metadata"]))
+        cli.validate_native_rebuild_inputs(self.app, validation, None, None, True)
+        self.meta.write_text(self.meta.read_text() + "\n")
+        with self.assertRaisesRegex(cli.DeployerException, "unchanged canonical packaged"):
+            cli.validate_native_rebuild_inputs(self.app, validation, None, None, True)
+
+    def test_warden_rebuild_checks_the_server_os_manifest_and_carrier(self):
+        validation = self.validate()
+        self.meta.write_text(canonical(validation["shipped_metadata"]))
+        manifest = self.root / "os-manifest.json"
+        manifest.write_text(canonical({"publication": {"reference": PROJECT["base_os_image"]}}))
+        with self.assertRaisesRegex(cli.DeployerException, "server-resolved release key"):
+            cli.validate_native_rebuild_inputs(self.app, validation, None, manifest, True)
+        with mock.patch.object(packaging_validation, "verify_native_recipe") as verify:
+            cli.validate_native_rebuild_inputs(self.app, validation, DIGEST, manifest, True)
+            self.assertEqual(verify.call_args.args[1], {"os_key": DIGEST, "manifest": manifest.read_text()})
+            verify.side_effect = ValueError("different OS recipe")
+            with self.assertRaisesRegex(cli.DeployerException, "different OS recipe"):
+                cli.validate_native_rebuild_inputs(self.app, validation, DIGEST, manifest, True)
+            verify.side_effect = None
+            manifest.write_text(canonical({"publication": {"reference": "example.azurecr.io/other@sha256:" + DIGEST}}))
+            with self.assertRaisesRegex(cli.DeployerException, "disagrees with base_os_image"):
+                cli.validate_native_rebuild_inputs(self.app, validation, DIGEST, manifest, True)
+
+    def test_native_azure_tags_do_not_require_a_container_image(self):
+        for binary in (BINARY, {"artifact": REPO + "@sha256:" + DIGEST, "ports": [9000]}):
+            with self.subTest(binary=binary):
+                tags = cli.build_deployment_tags(
+                    metadata={**PROJECT, "app_binary": binary}, application_root_hash=DIGEST,
+                    deployment_id="native-test", vm_name="native-vm", created_at="2026-12-29T00:00:00Z",
+                    git_sha="a" * 40, tls_mode="internal", tls_keyvault_name=None,
+                )
+                self.assertEqual(tags["temenos_app_kind"], "native")
+                self.assertNotIn("temenos_app_image", tags)
+                self.assertTrue(all(tags.values()))
+
+    def test_route_matcher_names_are_stable_across_input_order(self):
+        routes = {"/z": 9000, "/a": 9001}
+        first = native_app.caddy_routes({**BINARY, "routes": routes})
+        second = native_app.caddy_routes({**BINARY, "routes": dict(reversed(list(routes.items())))})
+        self.assertEqual(first, second)
+        self.assertIn(b'@r0 expression `{http.request.orig_uri.path} == "/a"', first)
+        self.assertIn(b'@r1 expression `{http.request.orig_uri.path} == "/z"', first)
+        self.assertTrue(first.endswith(b"reverse_proxy 172.30.255.3:9000"))
+
     def test_validate_dapp_offline(self):
         (self.app / "run.d/certs").mkdir()
         (self.app / "run.d/certs/readme.md").write_text("never packaged")
@@ -177,8 +237,8 @@ class NativeAppTests(unittest.TestCase):
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
         })
         self.assertIn(f"BindPaths=/run/veritee/native/cache:{env['XDG_CACHE_HOME']}\n", unit)
-        self.assertIn(f"ReadWritePaths={env['XDG_CACHE_HOME']}\n", unit)
-        self.assertIn(f"BindReadOnlyPaths={env['SSL_CERT_FILE']}\n", unit)
+        self.assertIn(f"ReadWritePaths=+{env['XDG_CACHE_HOME']}\n", unit)
+        self.assertIn(f"BindReadOnlyPaths={env['SSL_CERT_FILE']}:{env['SSL_CERT_FILE']}\n", unit)
         self.assertIn("RootDirectory=/run/veritee/native/root\n", unit)
         self.assertIn("RootDirectoryStartOnly=yes\n", unit)
         network = yaml.safe_load(files["docker-compose.yml"])["networks"]["constrained-app"]
@@ -329,6 +389,32 @@ class NativeAppTests(unittest.TestCase):
             with self.assertRaisesRegex(cli.typer.BadParameter, "Omit --image"):
                 cli.build_app_disk(app_dir=self.app, tls_mode="internal", image="image")
             build.assert_called_once()
+
+    def test_warden_command_checks_packaged_inputs_before_artifact_retrieval(self):
+        validation = self.validate()
+        self.meta.write_text(canonical(validation["shipped_metadata"]))
+        manifest = self.root / "manifest.json"
+        manifest.write_text(canonical({"publication": {"reference": PROJECT["base_os_image"]}}))
+        args = ["build-app-disk", "--app-dir", str(self.app), "--tls-mode", "internal",
+                "--require-packaged-metadata", "--os-release-key", DIGEST,
+                "--os-release-manifest", str(manifest)]
+        with mock.patch.object(packaging_validation, "verify_native_recipe") as verify, \
+                mock.patch.object(native_fetch, "fetch", side_effect=lambda binary, path, auth: path.touch()) as fetch, \
+                mock.patch.object(cli, "application_image_pull_auth", return_value=("", "")), \
+                mock.patch.object(cli, "warn_if_anonymous_dockerhub_pull"), \
+                mock.patch.object(cli, "run_native_build") as build:
+            result = CliRunner().invoke(cli.app, args)
+            self.assertEqual(result.exit_code, 0, (result.exception, result.output))
+            verify.assert_called_once()
+            fetch.assert_called_once()
+            build.assert_called_once()
+            self.meta.write_text(self.meta.read_text() + "\n")
+            fetch.reset_mock()
+            build.reset_mock()
+            result = CliRunner().invoke(cli.app, args)
+            self.assertNotEqual(result.exit_code, 0)
+            fetch.assert_not_called()
+            build.assert_not_called()
 
     @unittest.skipUnless(shutil.which("cc"), "C compiler required")
     def test_real_executables(self):

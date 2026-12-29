@@ -2344,6 +2344,28 @@ def require_native_snapshot(metadata, snapshot):
         raise DeployerException("Missing native packaging snapshot. Repackage with a matching OS release.")
 
 
+def validate_native_rebuild_inputs(source, validation, os_key, manifest_file, require_packaged):
+    """Warden supplies a server-resolved manifest, never extra measured project files."""
+    metadata = validation["shipped_metadata"]
+    if require_packaged and canonical(metadata).encode() != (Path(source) / APP_METADATA_FILE).read_bytes():
+        raise DeployerException("Native rebuild requires unchanged canonical packaged metadata")
+    if manifest_file is not None:
+        if os_key is None:
+            raise DeployerException("An OS manifest requires its server-resolved release key")
+        selected = {"os_key": os_key, "manifest": Path(manifest_file).read_text(encoding="utf-8")}
+    elif os_key is not None:
+        selected = os_release.resolve_selection(os_key, base_os_image=metadata["base_os_image"])
+    else:
+        return
+    try:
+        pack_validation.verify_native_recipe(repo_root_from_cwd(), selected, validation["profile"])
+        release = read_json(selected["manifest"])
+        if os_release.carrier_identity(release["publication"]["reference"]) != os_release.carrier_identity(metadata["base_os_image"]):
+            raise ValueError("native rebuild OS manifest disagrees with base_os_image")
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        raise DeployerException(f"No matching native recipe for the approved OS release: {error}") from error
+
+
 def validate_dapp_packaging(
     app_dir: Path, metadata: dict, *, tls_mode: str, tls_keyvault_name: Optional[str],
     guest_image: str, registration_preflight: bool = True, allow_warden: bool = False,
@@ -3140,6 +3162,15 @@ def build_deployment_tags(
     app_digest = image_ref_digest(metadata.get("app_container_image"))
     if app_digest is not None:
         tags["temenos_app_image_digest"] = app_digest
+    if "app_binary" in metadata:
+        binary = native_app.descriptor(metadata)
+        tags.pop("temenos_app_image")
+        tags["temenos_app_kind"] = "native"
+        tags["temenos_app_binary"] = binary.get("artifact") or binary["url"]
+        if "artifact" in binary:
+            tags["temenos_app_artifact_digest"] = image_ref_digest(binary["artifact"])
+        else:
+            tags["temenos_app_binary_digest"] = "sha256:" + binary["sha256"]
 
     os_digest = image_ref_digest(metadata.get("base_os_image"))
     if os_digest is not None:
@@ -5572,6 +5603,9 @@ def build_app_disk(
     allow_warden_egress_profile: Annotated[bool, typer.Option("--allow-warden-egress-profile", help="Permit the broad, measured Warden egress profile")] = False,
     guest_attestation_image: Annotated[Optional[str], typer.Option(help=f"Guest attestation helper image. Defaults to VERITEE_GUEST_ATTESTATION_IMAGE or {DEFAULT_GUEST_ATTESTATION_IMAGE}")] = None,
     verbose: Annotated[bool, typer.Option(help="Show full Docker build logs")] = False,
+    os_release_key: Annotated[Optional[str], typer.Option(hidden=True)] = None,
+    os_release_manifest: Annotated[Optional[Path], typer.Option(hidden=True)] = None,
+    require_packaged_metadata: Annotated[bool, typer.Option(hidden=True)] = False,
 ):
     """Build the standalone application disk."""
     print_phase("BUILD APPLICATION DISK", 1, 1)
@@ -5584,6 +5618,8 @@ def build_app_disk(
         raise typer.BadParameter("Omit --image for an app_binary project")
     if not native and not app_container_image:
         raise typer.BadParameter("--image is required for a Docker project")
+    if not native and (os_release_key is not None or os_release_manifest is not None or require_packaged_metadata):
+        raise typer.BadParameter("Native rebuild options require app_binary")
     tls_mode = prompt_tls_mode(tls_mode)
     tls_keyvault_name = resolve_packaging_tls_keyvault_name(
         tls_mode=tls_mode,
@@ -5598,6 +5634,8 @@ def build_app_disk(
             source_app_dir, source_metadata, tls_mode=tls_mode, tls_keyvault_name=tls_keyvault_name,
             guest_image=guest_attestation_image, allow_warden=allow_warden_egress_profile,
         )
+        validate_native_rebuild_inputs(source_app_dir, validation, os_release_key,
+                                       os_release_manifest, require_packaged_metadata)
     warn_if_anonymous_dockerhub_pull()
     registry, acr_token = application_image_pull_auth(app_container_image or guest_attestation_image)
 

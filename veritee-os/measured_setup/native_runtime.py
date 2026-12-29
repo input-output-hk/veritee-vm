@@ -19,7 +19,11 @@ from proxy_policy import PROXY_POLICY_PATH, install_proxy_policy
 RECIPE = Path("/opt/measured_setup/native")
 STATE = Path("/run/veritee/native")
 UNIT = "veritee-app.service"
-CACHE_MIB = 256
+CACHE_MIB = 1024
+ROOT_DIRECTORIES = (
+    "bin", "etc", "etc/ssl", "etc/ssl/certs", "var", "var/cache",
+    "proc", "sys", "dev", "run", "tmp", "var/tmp",
+)
 
 
 def require_tmpfs(path):
@@ -89,7 +93,12 @@ def stage(source, run_dir, metadata, files, tls):
     root = STATE / "root"
     if root.exists():
         shutil.rmtree(root)
-    (root / "bin").mkdir(parents=True)
+    root.mkdir(mode=0o755)
+    root.chmod(0o755)
+    for name in ROOT_DIRECTORIES:
+        directory = root / name
+        directory.mkdir(mode=0o755)
+        directory.chmod(0o1777 if name in ("tmp", "var/tmp") else 0o755)
     for src, dst in ((source / "bin/app", "app"), (RECIPE / "launch", "launch")):
         shutil.copyfile(src, root / "bin" / dst)
         (root / "bin" / dst).chmod(0o555)
