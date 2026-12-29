@@ -305,3 +305,13 @@ resource "azurerm_role_assignment" "startup_secret_reader" {
   principal_type       = "ServicePrincipal"
   description          = "Veritee startup secrets for ${var.deployment_tags["temenos_deployment_id"]}"
 }
+
+# Terraform owns the attachment only. The disk survives the deployment.
+resource "azurerm_virtual_machine_data_disk_attachment" "persist" {
+  count              = var.persist_disk_id == null ? 0 : 1
+  managed_disk_id    = var.persist_disk_id
+  create_option      = "Attach"
+  virtual_machine_id = azurerm_linux_virtual_machine.temen_os_vm.id
+  lun                = 0
+  caching            = "None"
+}

@@ -213,7 +213,7 @@ class PackagingValidationTests(unittest.TestCase):
         self.metadata["name"] = "x" * 33
         self.write_metadata()
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(cli.os_release, "resolve_selection") as resolve, \
-                mock.patch.object(cli.os_release, "pull_selected") as pull, \
+                mock.patch.object(cli.os_release, "pull_selected", return_value=None) as pull, \
                 mock.patch.object(cli, "run_streamable_command") as build:
             result = CliRunner().invoke(cli.app, ["package-dapp-deployable-vm-image", "--app-dir", str(self.app),
                                                   "--tls-mode", "internal", "--no-push"])
@@ -398,6 +398,12 @@ class PackagingValidationTests(unittest.TestCase):
             subscription.assert_not_called()
 
     def test_packaging_records_the_frozen_inputs_next_to_outputs_and_never_embeds_certs(self):
+        self._package_with_startup_secrets(None)
+
+    def test_external_persist_is_selected_by_the_accepted_os(self):
+        self._package_with_startup_secrets(cli.persist_disk.PROFILE)
+
+    def _package_with_startup_secrets(self, persist_profile):
         config = {
             "provider": "azure_key_vault",
             "vault_name": "app-vault",
@@ -418,6 +424,7 @@ class PackagingValidationTests(unittest.TestCase):
         events = []
         def build(command, **kwargs):
             events.append("build")
+            self.assertEqual(command[command.index("--persist-size") + 1], "external" if persist_profile else "2G")
             staged = Path(command[command.index("--app-dir") + 1])
             self.assertFalse((staged / "run.d/certs").exists())
             launcher_config = staged / "run.d" / startup_secrets.CONFIG_FILE
@@ -431,7 +438,7 @@ class PackagingValidationTests(unittest.TestCase):
             patches.enter_context(mock.patch.object(cli, "repo_root_from_cwd", return_value=self.directory))
             network = patches.enter_context(mock.patch.object(cli.requests, "get", side_effect=AssertionError("no extra Warden validation calls")))
             patches.enter_context(mock.patch.object(cli.os_release, "resolve_selection", side_effect=lambda *a, **k: events.append("os") or selected))
-            patches.enter_context(mock.patch.object(cli.os_release, "pull_selected", side_effect=lambda *a: events.append("pull")))
+            patches.enter_context(mock.patch.object(cli.os_release, "pull_selected", side_effect=lambda *a: events.append("pull") or persist_profile))
             patches.enter_context(mock.patch.object(cli, "require_acr_name", return_value="fixture"))
             patches.enter_context(mock.patch.object(cli, "get_acr_access_token", return_value="fixture-token"))
             patches.enter_context(mock.patch.object(cli, "preflight_check_build_inputs"))
@@ -451,6 +458,7 @@ class PackagingValidationTests(unittest.TestCase):
         self.assertEqual(snapshot_path.stat().st_mode & 0o777, 0o600)
         snapshot = validation.verify_snapshot(metadata_file, self.app, "internal")
         self.assertEqual(snapshot["application_root_hash"], "c" * 64)
+        self.assertEqual(snapshot.get("persist_profile"), persist_profile)
         self.assertFalse(any("certs" in p for p in snapshot["source"]["files"]))
         self.assertNotIn(f"run.d/{startup_secrets.CONFIG_FILE}", snapshot["source"]["files"])
         self.assertTrue(certificate.is_file())

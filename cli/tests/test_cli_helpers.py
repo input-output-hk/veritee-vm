@@ -841,6 +841,12 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
             self.assertEqual(workdir.stat().st_mode & 0o777, 0o700)
 
     def test_noninteractive_create_records_tagged_immutable_deployment(self):
+        self._create_with_inventory(external=False)
+
+    def test_create_vm_attaches_and_records_the_separate_disk(self):
+        self._create_with_inventory(external=True)
+
+    def _create_with_inventory(self, external):
         repo_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         disk_dir = repo_root / cli.DAPP_OUTPUT_DIR
         disk_dir.mkdir()
@@ -964,7 +970,31 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
                 use_tpm2_checkquote=False,
                 unbound_attestation=False,
             )
+            if external:
+                create_options.update(application_id="a" * 64, persist_size="4G")
+                profile = {"persist_profile": cli.persist_disk.PROFILE}
+                stack.enter_context(mock.patch.object(cli.pack_validation, "verify_snapshot", return_value=profile))
+                stack.enter_context(mock.patch.object(cli, "load_tee_measurements", return_value={
+                    **profile, "measurements": {}, "application_root_hash": "3" * 64,
+                }))
+                stack.enter_context(mock.patch.object(cli, "existing_app_key", return_value=None))
+                stack.enter_context(mock.patch.object(cli, "load_inventory_records", return_value=[]))
+                prepare = stack.enter_context(mock.patch.object(cli.persist_disk.AzureDisk, "prepare",
+                    return_value=cli.persist_disk.Identity("disk-id", "unique")))
+                signal = stack.enter_context(mock.patch.object(cli.persist_disk.AzureDisk, "signal_guest"))
             cli.create_vm(**create_options)
+            if external:
+                prepare.assert_called_once_with("Demo", "eastus", 4, None)
+                signal.assert_called_once_with("temenos-demo-rg", "temenos-demo-vm", prepare.return_value, False)
+                self.assertEqual([call.kwargs["event"] for call in append_record.call_args_list],
+                                 ["persist_created", "created"])
+                self.assertIn("persist-" + "a" * 64, launch.call_args.args[1]["persist_disk_id"])
+                self.assertEqual(append_record.call_args.kwargs["record"]["tags"][cli.persist_disk.DISK_TAG], "unique")
+                return
+
+            self.assertNotIn("persist_disk_id", launch.call_args.args[1])
+            with self.assertRaisesRegex(typer.BadParameter, "embedded partition"):
+                cli.create_vm(**create_options, reset_persist=True)
 
             # A successful conversion must leave a usable checksum. A missing
             # or malformed sidecar must not start Terraform provisioning.
@@ -1177,7 +1207,20 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
         )
 
     def test_destroy_orders_retention_audit_cleanup_and_delete(self):
+        self._destroy_in_order(external=False)
+
+    def test_destroy_detaches_the_disk_before_deleting_the_group(self):
+        self._destroy_in_order(external=True)
+
+    def _destroy_in_order(self, external):
         group = self._resource_group()
+        records = []
+        if external:
+            disk = cli.persist_disk.AzureDisk("a" * 64, "sub", None)
+            group["tags"].update({cli.persist_disk.APP_TAG: disk.app_id, cli.persist_disk.DISK_TAG: "unique",
+                                  "temenos_vm_name": "demo"})
+            records.append({"deployment_id": disk.name, "event": "persist_created", "subscription_id": "sub",
+                            "disk_id": disk.resource_id.lower(), "disk_unique_id": "unique"})
         order = []
 
         with (
@@ -1187,6 +1230,8 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
             mock.patch.object(cli, "print_phase"),
             mock.patch.object(cli, "ensure_inventory_storage_is_external"),
             mock.patch.object(cli, "ensure_inventory_container"),
+            mock.patch.object(cli, "load_inventory_records", return_value=records),
+            mock.patch.object(cli.persist_disk.AzureDisk, "detach", side_effect=lambda *_: order.append("detach")),
             mock.patch.object(cli, "preserve_deployment_vhd", side_effect=lambda **_: order.append("retain") or "retained.vhd"),
             mock.patch.object(cli, "azure_operator", return_value={"name": "operator", "type": "user"}),
             mock.patch.object(
@@ -1207,7 +1252,7 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
 
         self.assertEqual(
             order,
-            ["retain", "destroy_requested", "cleanup", "delete", "destroyed"],
+            ["retain", "destroy_requested"] + (["detach"] if external else []) + ["cleanup", "delete", "destroyed"],
         )
 
     def test_keyvault_role_cleanup_uses_supported_delete_assignee_flag(self):

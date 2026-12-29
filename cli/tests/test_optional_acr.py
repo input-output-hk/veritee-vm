@@ -56,7 +56,7 @@ class OptionalAcrTests(unittest.TestCase):
                                     ('load_pcr4_measurement', 'c' * 64), ('resolve_policy_template', Path('policy.template.json'))]:
                     stack.enter_context(mock.patch.object(cli, name, return_value=value))
                 stack.enter_context(mock.patch.object(cli.os_release, 'resolve_selection', return_value=selected))
-                stack.enter_context(mock.patch.object(cli.os_release, 'pull_selected'))
+                stack.enter_context(mock.patch.object(cli.os_release, 'pull_selected', return_value=None))
                 source_record = {"files": {"metadata.json": "e" * 64}, "directories": []}
                 stack.enter_context(mock.patch.object(cli, 'app_build_context', return_value=nullcontext(Path('source'))))
                 stack.enter_context(mock.patch.object(cli, 'local_registration_profile', return_value={}))

@@ -97,3 +97,9 @@ variable "startup_secrets" {
   default     = null
   description = "Approved app secret names and the measured declaration digest."
 }
+
+variable "persist_disk_id" {
+  type        = string
+  default     = null
+  description = "Existing per-application disk outside the deployment resource group."
+}

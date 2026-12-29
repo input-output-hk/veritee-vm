@@ -36,7 +36,7 @@ from veritee.outbound import (
 )
 from veritee.proxy_policy import validate_proxy_allowed_paths
 from veritee import build as native_build
-from veritee import startup_secrets
+from veritee import persist_disk, startup_secrets
 from veritee.http_helpers import ResolvedHttpsConnection
 
 from cryptography.exceptions import InvalidSignature
@@ -1915,6 +1915,7 @@ def write_application_root_hash(
     output_path: Path,
     *,
     require_app_label: bool = False,
+    persist_profile: Optional[str] = None,
 ) -> str:
     application_root_hash = extract_application_root_hash(
         source_path,
@@ -1922,6 +1923,10 @@ def write_application_root_hash(
     )
     payload = load_json_file(output_path) if output_path.exists() else {}
     payload["application_root_hash"] = application_root_hash
+    # Packaging may reuse an output directory from a different OS.
+    payload.pop("persist_profile", None)
+    if persist_profile:
+        payload["persist_profile"] = persist_profile
     write_tee_measurements(output_path, payload)
 
     return application_root_hash
@@ -2771,7 +2776,7 @@ def validate_app_key(value: str, source: str) -> str:
     return value
 
 
-def resolve_app_key(metadata_file: Path, value: Optional[str]) -> str:
+def existing_app_key(metadata_file: Path, value: Optional[str]) -> Optional[str]:
     if value is not None:
         return validate_app_key(value, "--app-key")
 
@@ -2783,6 +2788,15 @@ def resolve_app_key(metadata_file: Path, value: Optional[str]) -> str:
     if key_path.exists():
         return validate_app_key(key_path.read_text(), str(key_path))
 
+    return None
+
+
+def resolve_app_key(metadata_file: Path, value: Optional[str]) -> str:
+    existing = existing_app_key(metadata_file, value)
+    if existing is not None:
+        return existing
+
+    key_path = metadata_file.parent / APP_KEY_FILE
     key = secrets.token_hex(32)
     key_path.write_text(key + "\n")
     os.chmod(key_path, 0o600)
@@ -5112,7 +5126,13 @@ def register_app(
             ), local_registration_profile())
         except (ValueError, KeyError, UnicodeError) as error:
             raise DeployerException(f"Registration preflight failed: {error}") from error
-    app_key = resolve_app_key(metadata_file, app_key)
+    if (input_snapshot or {}).get("persist_profile"):
+        app_key = existing_app_key(metadata_file, app_key)
+        if app_key is None:
+            raise typer.BadParameter("Supply the existing app key used for the persist disk")
+    else:
+        app_key = resolve_app_key(metadata_file, app_key)
+    log.info("Application ID: %s", persist_disk.application_id(None, app_key))
     pcrs_path, policy_path = resolve_security_files(metadata_file)
     payload = {
         "address": address,
@@ -5571,7 +5591,7 @@ def package_dapp_deployable_vm_image(
     selected_manifest = json.loads(selected_os["manifest"])
     if os_release.carrier_identity(metadata["base_os_image"]) != os_release.carrier_identity(selected_manifest["publication"]["reference"]):
         raise DeployerException("Project base_os_image disagrees with the selected accepted OS manifest")
-    persist_size = resolve_persist_size(persist_size, metadata)
+    packaged_size = resolve_persist_size(persist_size, metadata)
 
     print_phase("PACKAGE INTRO & METADATA", 1, 6)
 
@@ -5601,7 +5621,13 @@ def package_dapp_deployable_vm_image(
     print_phase("PULL BASE VERITEE OS IMAGE", 2, 6)
     os_image_dir = Path.cwd() / DEFAULT_OS_DISK_DIR
     print_tee_step(f"Pulling base Veritee OS image from ACR ({metadata['base_os_image']})...")
-    os_release.pull_selected(selected_os, os_image_dir)
+    profile = os_release.pull_selected(selected_os, os_image_dir)
+    if profile is not None:
+        if profile != persist_disk.PROFILE:
+            raise DeployerException("Unsupported OS persist profile")
+        if persist_size is not None:
+            raise typer.BadParameter("This OS uses a separate disk. Pass --persist-size to create-vm")
+        packaged_size = "external"
     log.info(color_text(" ✓ Base Veritee OS image and measurements pulled.", COLOR_GREEN))
 
     print_phase("PACKAGE DEPLOYABLE VM IMAGE", 3, 6)
@@ -5612,7 +5638,7 @@ def package_dapp_deployable_vm_image(
     )
     log.info(
         "Docker and systemd-repart package the application "
-        "container image, create app/persist partitions, and extend the "
+        "container image, create the application partitions, and extend the "
         "base Veritee OS image."
     )
 
@@ -5641,7 +5667,7 @@ def package_dapp_deployable_vm_image(
 
         command = build_extend_os_command(
             app_dir=build_app_dir,
-            persist_size=persist_size,
+            persist_size=packaged_size,
             app_container_image=metadata["app_container_image"],
             guest_attestation_image=guest_attestation_image,
             registry=registry,
@@ -5665,6 +5691,7 @@ def package_dapp_deployable_vm_image(
         vm_image_output_dir / "disk.manifest",
         disk_pcrs_path,
         require_app_label=True,
+        persist_profile=profile,
     )
     log.info(f"Application root hash (dm-verity app partition): {application_root_hash}")
 
@@ -5692,6 +5719,8 @@ def package_dapp_deployable_vm_image(
         guest_attestation_image, application_root_hash, pcr4, selected_os,
         validation["profile"], source_record=validation["source"],
     )
+    if profile:
+        snapshot["persist_profile"] = profile
     snapshot["registration_preflight"] = registration_preflight
     snapshot_path = vm_image_output_dir / pack_validation.SNAPSHOT_FILE
     write_json(snapshot_path, snapshot)
@@ -6217,6 +6246,9 @@ def create_vm(
         ),
     ] = None,
     tls_keyvault_name: Annotated[Optional[str], typer.Option("--tls-keyvault-name", help="Azure Key Vault name for azure_vault TLS mode")] = None,
+    application_id: Annotated[Optional[str], typer.Option("--application-id", help="Public app ID for the separate persist disk. Defaults to the existing app key's ID.")] = None,
+    persist_size: Annotated[Optional[str], typer.Option("--persist-size", help="Separate disk size in whole GiB, e.g. 8G. Defaults to the package setting, then 2G.")] = None,
+    reset_persist: Annotated[bool, typer.Option("--reset-persist", help="Request a fresh format after attachment and confirmation. Erases existing data.")] = False,
     approve_startup_secrets: Annotated[bool, typer.Option(
         "--approve-startup-secrets", help="Approve the packaged startup secret grants without a prompt."
     )] = False,
@@ -6282,6 +6314,16 @@ def create_vm(
     except (ValueError, KeyError, UnicodeError, OSError) as error:
         raise DeployerException(f"Deployment input drift: {error}") from error
     packaged_metadata = load_json_file(metadata_file)
+    profile = (input_snapshot or {}).get("persist_profile")
+    if profile != measurements.get("persist_profile") or profile not in (None, persist_disk.PROFILE):
+        raise DeployerException("Missing or inconsistent persist profile. Repackage with a supported OS")
+    if profile:
+        application_id = persist_disk.application_id(application_id, existing_app_key(metadata_file, None))
+        capacity = persist_disk.size_gib(resolve_persist_size(persist_size, packaged_metadata))
+        if reset_persist and not sys.stdin.isatty():
+            raise typer.BadParameter("--reset-persist requires interactive confirmation after attachment")
+    elif application_id is not None or persist_size is not None or reset_persist:
+        raise typer.BadParameter("This OS uses an embedded partition. Separate disk options require a newer OS")
     try:
         secret_config = startup_secrets.parse_config(packaged_metadata)
     except ValueError as error:
@@ -6408,7 +6450,6 @@ def create_vm(
         "tls_keyvault_name": tls_keyvault_name or "",
         "vm_name": vm_name,
         "gallery_name": gallery_name,
-        "deployment_tags": json.dumps(deployment_tags, separators=(",", ":")),
     }
     if secret_config is not None:
         tf_vars["startup_secrets"] = json.dumps({
@@ -6449,6 +6490,21 @@ def create_vm(
         raise DeployerException(
             f"Deployment work directory already exists: {tf_home}"
         )
+    if profile:
+        disk = persist_disk.AzureDisk(application_id, subscription_id, run_checked)
+        if disk.group == resource_group.lower():
+            raise DeployerException("The persist disk must be outside the VM resource group")
+        inventory = disk.inventory(inventory_storage_account, inventory_container)
+        recorded = disk.recorded(load_inventory_records(**inventory))
+        identity = disk.prepare(app_name, location, capacity, recorded)
+        if recorded is None:
+            append_inventory_record(**inventory, event="persist_created",
+                                    record={**identity.record(), "operator": operator})
+        deployment_tags[persist_disk.APP_TAG] = application_id
+        deployment_tags[persist_disk.DISK_TAG] = identity.unique_id
+        log.info("Persist disk: %s", identity.resource_id)
+        tf_vars["persist_disk_id"] = disk.resource_id
+    tf_vars["deployment_tags"] = json.dumps(deployment_tags, separators=(",", ":"))
     Deployer.init(tf_home, cloud)
     res = Deployer.launch_runner(tf_home, tf_vars)
 
@@ -6491,6 +6547,8 @@ def create_vm(
         },
     )
 
+    if profile:
+        disk.signal_guest(actual_resource_group, vm_name, identity, reset_persist)
     print_tee_step("Deployable VM image uploaded to Azure and attached to the VM.")
     log.info(color_text(" ✓ Azure deployment complete.", COLOR_GREEN))
     print_phase("DEPLOYMENT RESULT AND COMPLETE", 3, 3)
@@ -6620,6 +6678,8 @@ def deployment_history_summaries(
     }
     records_by_id: dict[str, list[dict]] = {}
     for record in records:
+        if record.get("event") in ("persist_created", "persist_deleted"):
+            continue
         deployment_id = str(record.get("deployment_id") or "").strip()
         if not deployment_id:
             raise DeployerException(
@@ -6860,6 +6920,29 @@ def deployment_history(
     )
 
 
+@app.command("delete-persist-disk", rich_help_panel=COMMAND_PANEL_DEPLOYMENT)
+def delete_persist_disk(
+    application_id: Annotated[str, typer.Option("--application-id", help="Public application ID")],
+):
+    """Permanently delete a detached persist disk. The Vault retains its generation."""
+    subscription = require_azure_subscription_id()
+    disk = persist_disk.AzureDisk(application_id, subscription, run_checked)
+    inventory = disk.inventory(*require_inventory_storage(subscription))
+    records = load_inventory_records(**inventory)
+    identity = disk.recorded(records)
+    if not identity:
+        if records and disk.lookup() is None:
+            log.info("Persist disk was already deleted.")
+            return
+        raise DeployerException("No active persist disk in the inventory for this application")
+    operator = azure_operator(subscription)
+    typer.confirm(f"Permanently delete {identity.resource_id} ({identity.unique_id})?", abort=True)
+    disk.delete(identity)
+    append_inventory_record(**inventory, event="persist_deleted",
+                            record={**identity.record(), "operator": operator})
+    log.info("Disk removed. A new disk requires an explicit reset if the Vault has a committed generation.")
+
+
 @app.command("destroy-vm", rich_help_panel=COMMAND_PANEL_DEPLOYMENT)
 def destroy_vm(
     deployment_id: Annotated[Optional[str], typer.Option("--deployment-id", help="Veritee deployment id to destroy")] = None,
@@ -6942,6 +7025,15 @@ def destroy_vm(
     )
 
     print_phase("CLEAN UP EXTERNAL ACCESS", 3, 4)
+    if persist_disk.DISK_TAG in tags or persist_disk.APP_TAG in tags:
+        disk = persist_disk.AzureDisk(tags.get(persist_disk.APP_TAG, ""), subscription_id, run_checked)
+        inventory = disk.inventory(inventory_storage_account, inventory_container)
+        identity = disk.recorded(load_inventory_records(**inventory))
+        if (not identity or identity.unique_id != tags.get(persist_disk.DISK_TAG)
+                or disk.group == selected_name.lower() or not tags.get("temenos_vm_name")):
+            raise DeployerException("Deployment does not match the recorded persist disk")
+        disk.detach(selected_name, tags["temenos_vm_name"], identity)
+        log.info("Retained persist disk %s", identity.resource_id)
     removed_tls = remove_external_keyvault_role_assignment(selected, subscription_id)
     removed_startup = remove_startup_secret_role_assignments(selected, subscription_id)
     if removed_tls or removed_startup:

@@ -335,6 +335,8 @@ def pull_selected(selected, output):
             os.replace(Path(temp) / "files" / item["name"], output / item["name"])
         verify_files(manifest, output)
         (output / "os-release-selection.json").write_text(canonical(selected), encoding="utf-8")
+        # This file is covered by the accepted release manifest, unlike app metadata.
+        return read_json((output / "pcrs.json").read_bytes()).get("persist_profile")
 
 
 @commands.command("keygen")
