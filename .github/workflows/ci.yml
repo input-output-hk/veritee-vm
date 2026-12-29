@@ -73,6 +73,11 @@ jobs:
       - name: Run PCR15 setup tests
         run: python -m unittest discover -s veritee-os/measured_setup -p 'test_*.py' -v
 
+      - name: Test persist disk unlock and recovery
+        env:
+          PYTHONPATH: veritee-os
+        run: python -m unittest discover -s tests/persist -v
+
   egress-policy:
     name: Measured outbound policy
     runs-on: ubuntu-latest
