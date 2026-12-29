@@ -228,7 +228,10 @@ and set `VERITEE_NATIVE_ACR_REPOSITORIES=myregistry.azurecr.io/examples/native-a
 
 Full deployment and registration need an approved OS with the native launcher
 and a matching Warden. The CLI compares build inputs against the OS release's
-Git tree, which must be available locally.
+Git tree, which must be available locally. Warden can also verify earlier
+releases in its pinned VM history when the recipe files are identical.
+Azure deployment tags record the binary or ACR manifest digest. The full
+source stays in the measured metadata.
 
 ## Terminology
 

@@ -3147,7 +3147,6 @@ def build_deployment_tags(
         VERITEE_MANAGED_TAG: "true",
         VERITEE_DEPLOYMENT_ID_TAG: deployment_id,
         "temenos_app_name": metadata["name"].strip(),
-        "temenos_app_image": str(metadata.get("app_container_image") or "").strip(),
         "temenos_base_os_image": str(metadata.get("base_os_image") or "").strip(),
         "temenos_vm_name": vm_name,
         "temenos_created_at": created_at,
@@ -3159,18 +3158,19 @@ def build_deployment_tags(
         "temenos_tls_mode": validate_tls_mode(tls_mode),
     }
 
-    app_digest = image_ref_digest(metadata.get("app_container_image"))
-    if app_digest is not None:
-        tags["temenos_app_image_digest"] = app_digest
     if "app_binary" in metadata:
+        # Source URLs and ACR paths can exceed Azure's 256-character tag limit.
         binary = native_app.descriptor(metadata)
-        tags.pop("temenos_app_image")
         tags["temenos_app_kind"] = "native"
-        tags["temenos_app_binary"] = binary.get("artifact") or binary["url"]
         if "artifact" in binary:
             tags["temenos_app_artifact_digest"] = image_ref_digest(binary["artifact"])
         else:
             tags["temenos_app_binary_digest"] = "sha256:" + binary["sha256"]
+    else:
+        tags["temenos_app_image"] = str(metadata.get("app_container_image") or "").strip()
+        app_digest = image_ref_digest(tags["temenos_app_image"])
+        if app_digest is not None:
+            tags["temenos_app_image_digest"] = app_digest
 
     os_digest = image_ref_digest(metadata.get("base_os_image"))
     if os_digest is not None:
@@ -6733,7 +6733,7 @@ def deployment_summary_from_tags(
     resource_group: str,
     tags: dict[str, str],
 ) -> dict[str, str]:
-    return {
+    summary = {
         "deployment_id": tags.get(VERITEE_DEPLOYMENT_ID_TAG, ""),
         "resource_group": resource_group,
         "app_name": tags.get("temenos_app_name", ""),
@@ -6744,10 +6744,20 @@ def deployment_summary_from_tags(
         "base_os_image": tags.get("temenos_base_os_image", ""),
         "tls_mode": tags.get("temenos_tls_mode", ""),
     }
+    for field in ("app_binary_digest", "app_artifact_digest"):
+        if digest := tags.get("temenos_" + field):
+            summary[field] = digest
+    return summary
 
 
 def print_deployment_details(resource_group: dict) -> None:
     summary = deployment_summary(resource_group)
+    if "app_binary_digest" in summary:
+        app = ("DApp binary digest", summary["app_binary_digest"])
+    elif "app_artifact_digest" in summary:
+        app = ("DApp artifact digest", summary["app_artifact_digest"])
+    else:
+        app = ("DApp image", summary["app_image"])
     fields = (
         ("Deployment ID", summary["deployment_id"]),
         ("DApp", summary["app_name"]),
@@ -6756,7 +6766,7 @@ def print_deployment_details(resource_group: dict) -> None:
         ("Created", summary["created_at"]),
         ("TLS mode", summary["tls_mode"]),
         ("Base OS", summary["base_os_image"]),
-        ("DApp image", summary["app_image"]),
+        app,
         ("Application root hash", summary["application_root_hash"]),
     )
     label_width = max(len(label) for label, _ in fields)

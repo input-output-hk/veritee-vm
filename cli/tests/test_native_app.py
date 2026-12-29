@@ -94,17 +94,36 @@ class NativeAppTests(unittest.TestCase):
             with self.assertRaisesRegex(cli.DeployerException, "disagrees with base_os_image"):
                 cli.validate_native_rebuild_inputs(self.app, validation, DIGEST, manifest, True)
 
-    def test_native_azure_tags_do_not_require_a_container_image(self):
-        for binary in (BINARY, {"artifact": REPO + "@sha256:" + DIGEST, "ports": [9000]}):
-            with self.subTest(binary=binary):
+    def test_native_azure_tags_use_only_digests_even_for_long_sources(self):
+        long_path = "release/" * 35
+        url = f"https://downloads.example.org/{long_path}app"
+        artifact = f"{REPO}/{long_path}app@sha256:{DIGEST}"
+        for binary, field, label in (
+            ({**BINARY, "url": url}, "app_binary_digest", "DApp binary digest"),
+            ({"artifact": artifact, "ports": [9000]}, "app_artifact_digest", "DApp artifact digest"),
+        ):
+            with self.subTest(field=field):
+                self.meta.write_text(json.dumps({**PROJECT, "app_binary": binary}))
+                self.validate()
                 tags = cli.build_deployment_tags(
-                    metadata={**PROJECT, "app_binary": binary}, application_root_hash=DIGEST,
+                    metadata=cli.load_app_metadata(self.meta), application_root_hash=DIGEST,
                     deployment_id="native-test", vm_name="native-vm", created_at="2026-12-29T00:00:00Z",
                     git_sha="a" * 40, tls_mode="internal", tls_keyvault_name=None,
                 )
                 self.assertEqual(tags["temenos_app_kind"], "native")
+                self.assertEqual(tags["temenos_" + field], "sha256:" + DIGEST)
+                self.assertNotIn("temenos_app_binary", tags)
                 self.assertNotIn("temenos_app_image", tags)
-                self.assertTrue(all(tags.values()))
+                self.assertNotIn("temenos_app_image_digest", tags)
+                self.assertTrue(all(0 < len(value) <= cli.AZURE_TAG_VALUE_MAX_LENGTH for value in tags.values()))
+                group = {"name": "native-rg", "tags": tags}
+                self.assertEqual(cli.deployment_summary(group)[field], "sha256:" + DIGEST)
+                with mock.patch.object(cli.typer, "echo") as echo:
+                    cli.print_deployment_details(group)
+                output = "\n".join(call.args[0] for call in echo.call_args_list)
+                self.assertIn(label, output)
+                self.assertIn("sha256:" + DIGEST, output)
+                self.assertNotIn("DApp image", output)
 
     def test_route_matcher_names_are_stable_across_input_order(self):
         routes = {"/z": 9000, "/a": 9001}
@@ -308,14 +327,28 @@ class NativeAppTests(unittest.TestCase):
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=repository, text=True).strip()
 
+        def release_for(tree):
+            manifest = canonical({
+                "source": {"tree": tree, "modified": False},
+                "build": {"dockerfile_sha256": files["build/Dockerfile"]},
+            })
+            return {"os_key": hashlib.sha256(manifest.encode()).hexdigest(), "manifest": manifest}
+
         git("init", "-q")
         git("add", ".")
-        manifest = canonical({
-            "source": {"tree": git("write-tree"), "modified": False},
-            "build": {"dockerfile_sha256": files["build/Dockerfile"]},
-        })
-        release = {"os_key": hashlib.sha256(manifest.encode()).hexdigest(), "manifest": manifest}
+        release = release_for(git("write-tree"))
+        (repository / "README.md").write_text("Documentation change")
+        git("add", "README.md")
         packaging_validation.verify_native_recipe(repository, release, profile)
+        packaging_validation.verify_native_recipe(repository, release_for(git("write-tree")), profile)
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            packaging_validation.verify_native_recipe(repository, release_for("a" * 40), profile)
+        # A file present only in the approved recipe must not disappear on rebuild.
+        (repository / "veritee-os/native/veritee-app.conf").unlink()
+        local = packaging_validation.local_profile(repository, cli.DEFAULT_GUEST_ATTESTATION_IMAGE, native=True)
+        with self.assertRaisesRegex(ValueError, "recipe file list"):
+            packaging_validation.verify_native_recipe(repository, release, local)
+        shutil.copyfile(RECIPE / "veritee-app.conf", repository / "veritee-os/native/veritee-app.conf")
         (repository / "veritee-os/native/launch.c").write_text("different launcher")
         local = packaging_validation.local_profile(repository, cli.DEFAULT_GUEST_ATTESTATION_IMAGE, native=True)
         with self.assertRaisesRegex(ValueError, "launch.c"):

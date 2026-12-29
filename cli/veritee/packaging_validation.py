@@ -77,19 +77,26 @@ def conf_files(parent):
     return result
 
 
+# Warden uses the same path list when exporting the Git objects for its pinned CLI.
+NATIVE_RECIPE_FILES = (
+    "build/Dockerfile", "build/app-disk.sh", "build/app-images.conf", "update_systemd.sh",
+    "veritee-os/docker-apt/lock.json", "veritee-os/docker-apt/verify.py",
+    "cli/veritee/build.py", "cli/veritee/cli.py", "cli/veritee/native_app.py",
+    "cli/veritee/canonical_json.py", "cli/veritee/proxy_policy.py",
+    "cli/veritee/outbound.py", "cli/veritee/startup_secrets.py",
+    "veritee-os/measured_setup/native_runtime.py", "veritee-os/measured_setup/native_network.py",
+    "veritee-os/measured_setup/main.py", "veritee-os/measured_setup/egress.py",
+)
+NATIVE_RECIPE_DIRS = (
+    "veritee-os/native", "veritee-os/app-disk",
+    "veritee-os/mkosi/extend-os.repart", "veritee-os/mkosi/combined.repart",
+)
+
+
 def native_recipe_files(repository):
-    files = [
-        "build/Dockerfile", "build/app-disk.sh", "build/app-images.conf", "update_systemd.sh",
-        "veritee-os/docker-apt/lock.json", "veritee-os/docker-apt/verify.py",
-        "cli/veritee/build.py", "cli/veritee/cli.py", "cli/veritee/native_app.py",
-        "cli/veritee/canonical_json.py", "cli/veritee/proxy_policy.py",
-        "cli/veritee/outbound.py", "cli/veritee/startup_secrets.py",
-        "veritee-os/measured_setup/native_runtime.py", "veritee-os/measured_setup/native_network.py",
-        "veritee-os/measured_setup/main.py", "veritee-os/measured_setup/egress.py",
-    ]
-    for folder in ("native", "app-disk", "mkosi/extend-os.repart", "mkosi/combined.repart"):
-        directory = Path("veritee-os", folder)
-        files.extend((directory / name).as_posix() for name in source_tree(repository / directory)["files"])
+    files = list(NATIVE_RECIPE_FILES)
+    for directory in NATIVE_RECIPE_DIRS:
+        files.extend(f"{directory}/{name}" for name in source_tree(repository / directory)["files"])
     return {name: file_hash(repository / name) for name in files}
 
 
@@ -106,6 +113,14 @@ def verify_native_recipe(repository, selected_os, profile):
         raise ValueError("Different OS builder or missing source identity")
     # Compare only recipe inputs. Other changes, including local app projects,
     # should never force a new OS release. Do not check out or execute OS code.
+    listing = subprocess.run(
+        ["git", "ls-tree", "-r", "-z", "--name-only", tree, "--", *NATIVE_RECIPE_FILES, *NATIVE_RECIPE_DIRS],
+        cwd=repository, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    if listing.returncode:
+        raise ValueError(f"OS recipe tree {tree} is unavailable in this checkout")
+    if set(listing.stdout.split(b"\0")[:-1]) != {name.encode() for name in files}:
+        raise ValueError(f"Different recipe file list in OS tree {tree}")
     for name, digest in files.items():
         blob = subprocess.run(["git", "cat-file", "blob", f"{tree}:{name}"], cwd=repository,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
