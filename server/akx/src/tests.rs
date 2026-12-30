@@ -266,6 +266,34 @@ fn session_store_full_handshake_via_store() {
     assert_eq!(client_s2c.open(&sid, &resp_ct).unwrap(), b"response");
 }
 
+/// The binding retained after `complete` is the handshake transcript, and it is
+/// not available before the session is established.
+#[test]
+fn session_store_retains_transcript_binding() {
+    let (mgr, store) = test_store();
+    let sid = b"sid-bind".to_vec();
+    let nonce_c = b"nonce-bind";
+    assert_eq!(store.session_binding(&sid), Err(SessionError::NotFound));
+
+    let (pending, handshake) = mgr.begin_session(&sid, nonce_c);
+    store.insert_pending(sid.clone(), pending).unwrap();
+    assert_eq!(store.session_binding(&sid), Err(SessionError::WrongState));
+
+    let expected = transcript_hash(&sid, nonce_c, &handshake.enclave_session_pub);
+    let (enc, _, _) = client_establish(&mgr.epoch_public(), &sid, nonce_c, &handshake).unwrap();
+    store.complete(&sid, &enc).unwrap();
+    assert_eq!(store.session_binding(&sid).unwrap(), expected);
+
+    let sid2 = b"sid-bind-2".to_vec();
+    let (pending2, handshake2) = mgr.begin_session(&sid2, b"other-nonce");
+    store.insert_pending(sid2.clone(), pending2).unwrap();
+    let (enc2, _, _) =
+        client_establish(&mgr.epoch_public(), &sid2, b"other-nonce", &handshake2).unwrap();
+    store.complete(&sid2, &enc2).unwrap();
+    assert_ne!(store.session_binding(&sid2).unwrap(), expected);
+    assert_eq!(store.session_binding(&sid).unwrap(), expected);
+}
+
 #[test]
 fn session_store_rejects_duplicate_sid() {
     let (mgr, store) = test_store();
