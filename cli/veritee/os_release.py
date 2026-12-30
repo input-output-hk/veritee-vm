@@ -20,7 +20,8 @@ import typer
 
 
 from . import build as native_build
-from .os_release_carrier import fetch_carrier, read_json, verify_files
+from .canonical_json import canonical, read_json
+from .os_release_carrier import fetch_carrier, verify_files
 
 BASE_OS_TARGET = "+veritee-os-azure-snp"
 LEGACY_BASE_OS_TARGET = "+temen-os-tpm"
@@ -33,26 +34,6 @@ def release_env(name, default=None):
 
 commands = typer.Typer(help="Approve and inspect immutable base-OS releases. Phase one does not rebuild the OS.",
                        pretty_exceptions_show_locals=False)
-
-
-def canonical(value):
-    # Closed phase-one schemas: integral safe numbers and valid Unicode only.
-    # Sort UTF-16 units, not Python's Unicode scalar order (RFC 8785).
-    if value is None or type(value) is bool:
-        return json.dumps(value)
-    if type(value) is int:
-        if abs(value) > 2**53 - 1:
-            raise ValueError("unsafe JSON integer")
-        return str(value)
-    if isinstance(value, str):
-        value.encode("utf-8", errors="strict")
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    if isinstance(value, list):
-        return "[" + ",".join(canonical(v) for v in value) + "]"
-    if isinstance(value, dict) and all(isinstance(k, str) for k in value):
-        keys = sorted(value, key=lambda k: k.encode("utf-16be"))
-        return "{" + ",".join(canonical(k) + ":" + canonical(value[k]) for k in keys) + "}"
-    raise ValueError("unsupported phase-one JSON value")
 
 
 def digest(data):

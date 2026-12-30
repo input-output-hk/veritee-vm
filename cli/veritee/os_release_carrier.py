@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from .canonical_json import read_json
 from .http_helpers import ResolvedHttpsConnection
 
 CARRIER_ARTIFACT_PREFIX = "temenos/"
@@ -59,20 +60,6 @@ def acr_blob_redirect(registry, location):
     name = target.hostname or ""
     return bool(re.fullmatch(r"[a-z0-9]{3,24}\.blob\.core\.windows\.net", name) or
                 re.fullmatch(re.escape(registry.removesuffix(".azurecr.io")) + r"\.[a-z0-9-]+\.data\.azurecr\.io", name))
-
-
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON field: {key}")
-        result[key] = value
-    return result
-
-
-def read_json(data):
-    return json.loads(data, object_pairs_hook=unique_object,
-                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite JSON")))
 
 
 class BoundedReader:

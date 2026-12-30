@@ -11,7 +11,9 @@ from pathlib import Path
 
 from app_disk import AppDisk
 from egress import install_from_metadata, policy_from_metadata, validate_compose_file
-from proxy_policy import PROXY_POLICY_PATH, install_proxy_policy, validate_proxy_allowed_paths
+from proxy_policy import (
+    APP_PROXY_GATEWAY, APP_PROXY_PORT, PROXY_POLICY_PATH, install_proxy_policy, validate_proxy_allowed_paths,
+)
 
 SHA256_DIGEST_SIZE = hashlib.sha256().digest_size
 ZERO_DIGEST = bytes(SHA256_DIGEST_SIZE)
@@ -23,12 +25,11 @@ SYSTEMD_OPTIONS_VARIABLE = "SystemdOptions-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 ALLOW_PCR15_FAILURE_ENV = "TEMENOS_ALLOW_PCR15_FAILURE"
 ROOT_HASH_FILE = Path("/root/application_disk_root_hash")
 RUN_DIR = Path("/root/run.d")
-HOST_APP_PROXY_URL = "http://127.0.0.1:18080"
+HOST_APP_PROXY_URL = f"http://127.0.0.1:{APP_PROXY_PORT}"
 PLATFORM_PROXY_URL = "http://127.0.0.1:18081"
-APP_PROXY_GATEWAY = "172.30.255.1"
 APP_PROXY_SUBNET = "172.30.255.0/24"
 PROXY_SERVICES = (
-    ("temenos-egress-proxy@app.service", "127.0.0.1", 18080),
+    ("temenos-egress-proxy@app.service", "127.0.0.1", APP_PROXY_PORT),
     ("temenos-egress-proxy@platform.service", "127.0.0.1", 18081),
 )
 BASE_NO_PROXY_HOSTS = {
@@ -215,10 +216,10 @@ def write_compose_egress_override(
         f"""services:
   app:
     environment:
-      HTTP_PROXY: http://egress-proxy:18080
-      HTTPS_PROXY: http://egress-proxy:18080
-      http_proxy: http://egress-proxy:18080
-      https_proxy: http://egress-proxy:18080
+      HTTP_PROXY: http://egress-proxy:{APP_PROXY_PORT}
+      HTTPS_PROXY: http://egress-proxy:{APP_PROXY_PORT}
+      http_proxy: http://egress-proxy:{APP_PROXY_PORT}
+      https_proxy: http://egress-proxy:{APP_PROXY_PORT}
       NO_PROXY: "{no_proxy}"
       no_proxy: "{no_proxy}"
     extra_hosts:
@@ -250,15 +251,19 @@ def proxy_environment(proxy_url: str) -> dict[str, str]:
     )
     return environment
 
-def stage_application(source: Path) -> tuple[dict, Path]:
+def stage_application(source: Path) -> tuple[dict, Path | None]:
     metadata_path = source / "metadata.json"
     metadata = json.loads(metadata_path.read_text())
     validate_proxy_allowed_paths(metadata)
     policy_preview = policy_from_metadata(metadata)
-    compose_services = validate_compose_file(
-        source / "run.d/docker-compose.yml",
-        allow_warden_host_access=(policy_preview["profile"] == "warden"),
-    )
+    if "app_binary" in metadata:
+        import native_runtime
+        files, tls = native_runtime.verified_files(source, metadata)
+    else:
+        compose_services = validate_compose_file(
+            source / "run.d/docker-compose.yml",
+            allow_warden_host_access=(policy_preview["profile"] == "warden"),
+        )
     policy = install_from_metadata(metadata_path)
     print(
         "Installed measured outbound policy "
@@ -266,6 +271,10 @@ def stage_application(source: Path) -> tuple[dict, Path]:
         f"{len(policy['platform_outbound'])} platform rule(s))"
     )
     start_egress_proxies()
+
+    if "app_binary" in metadata:
+        native_runtime.stage(source, RUN_DIR, metadata, files, tls)
+        return metadata, None
 
     subprocess.check_call(
         [str(source / "setup.d/main")], env=proxy_environment(HOST_APP_PROXY_URL)
@@ -291,6 +300,10 @@ def main(*, debug: bool = False):
         metadata, compose_override = stage_application(source)
 
     run_environment = proxy_environment(PLATFORM_PROXY_URL)
+    if compose_override is None:
+        import native_runtime
+        native_runtime.launch(RUN_DIR, metadata, run_environment)
+        return
     run_environment["COMPOSE_FILE"] = (
         f"docker-compose.yml:{compose_override.name}"
     )

@@ -1,4 +1,4 @@
-"""Measured DApp route policy, shared by CLI validation and guest setup."""
+"""DApp proxy settings shared by CLI validation and guest setup."""
 
 import json
 import os
@@ -8,6 +8,9 @@ from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
 
+# Docker and native apps use the same guest egress proxy.
+APP_PROXY_GATEWAY = "172.30.255.1"
+APP_PROXY_PORT = 18080
 PROXY_POLICY_PATH = Path("/run/temenos/dapp-proxy.json")
 MAX_PROXY_PATHS = 64
 MAX_PROXY_PATH_BYTES = 1024

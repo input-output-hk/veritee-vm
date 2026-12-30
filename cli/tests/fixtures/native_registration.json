@@ -1,0 +1,53 @@
+{
+  "metadata": {
+    "name": "Native fixture",
+    "description": "Native registration vector",
+    "base_os_image": "example.azurecr.io/os@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "app_binary": {
+      "url": "https://downloads.example.org/app",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ports": [
+        6300,
+        6301
+      ],
+      "routes": {
+        "/check": 6301
+      }
+    },
+    "outbound": [],
+    "outbound_policy_version": 2
+  },
+  "canonical_metadata": "{\"app_binary\":{\"ports\":[6300,6301],\"routes\":{\"/check\":6301},\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"url\":\"https://downloads.example.org/app\"},\"base_os_image\":\"example.azurecr.io/os@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"description\":\"Native registration vector\",\"name\":\"Native fixture\",\"outbound\":[],\"outbound_policy_version\":2}",
+  "id_source": {
+    "name": "Native fixture",
+    "description": "Native registration vector",
+    "address": "https://api.example.org",
+    "attestation_domain_name": "attestation.example.org",
+    "tls_mode": "azure_vault",
+    "app_binary": {
+      "url": "https://downloads.example.org/app",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ports": [
+        6300,
+        6301
+      ],
+      "routes": {
+        "/check": 6301
+      }
+    },
+    "base_os_version": "0.7.3-native",
+    "os_release_key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "os_network": "preprod",
+    "os_registry_address": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "public_key": "",
+    "tee_measurements": {
+      "measurements": {
+        "4": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "application_root_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "registration_id": "357A9A8350FF5E494DF41CEB7E22A009ED2F62A6884CBDCC30509A07CF6A8A34",
+  "docker_image": "example.azurecr.io/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "docker_registration_id": "D593ADD2293477C7EBBF5B2655E30AF04569172B10F45426F35264D6E1C3D0D2"
+}

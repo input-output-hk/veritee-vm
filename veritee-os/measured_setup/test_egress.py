@@ -659,6 +659,8 @@ class StaticFirewallTests(unittest.TestCase):
             "veritee-os/measured_setup/main.py",
             "veritee-os/measured_setup/app_disk.py",
             "veritee-os/measured_setup/egress.py",
+            "veritee-os/measured_setup/native_network.py",
+            "veritee-os/measured_setup/native_runtime.py",
         })
 
     def test_compose_files_do_not_give_dapps_a_routable_egress_bridge(self):

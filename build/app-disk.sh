@@ -42,6 +42,9 @@ export_image() {
 declare -A archives=()
 while read -r reference alias archive extra || [[ -n "$reference" ]]; do
     [[ -z "$reference" || "$reference" == \#* ]] && continue
+    if [[ "${VERITEE_NATIVE_APP:-}" == 1 && "$reference" == '$USER_DOCKER' ]]; then
+        continue
+    fi
     if [[ -z "$alias" || ! "$archive" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.tar$ || -n "$extra" || -v "archives[$archive]" ]]; then
         echo "Invalid or duplicate entry in app-images.conf" >&2
         exit 2
@@ -71,6 +74,10 @@ if [[ ! -f disk/setup.d/main ]]; then
 fi
 printf '%s\n' "$VERITEE_TLS_MODE" > disk/run.d/.temenos-tls-mode
 chmod 0755 disk
+if [[ "${VERITEE_NATIVE_APP:-}" == 1 ]]; then
+    chmod 0755 disk/bin
+    chmod 0555 disk/bin/app
+fi
 chmod 0644 disk/metadata.json
 find disk/run.d disk/setup.d -type d -exec chmod 0755 {} +
 find disk/run.d disk/setup.d -type f -exec chmod 0644 {} +
