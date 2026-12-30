@@ -4,7 +4,7 @@
 }
 
 # The first site is the attestation endpoint, the second the API: the guest's run hook reads them in this order.
-attestation.preview.umbradb-tee.zkdojo.com {
+attestation.preview-tee.umbradb.com {
 	bind 0.0.0.0
 	root * /srv
 
@@ -17,7 +17,7 @@ attestation.preview.umbradb-tee.zkdojo.com {
 	{{ATTESTATION_TLS}}
 }
 
-preview.umbradb-tee.zkdojo.com {
+preview-tee.umbradb.com {
 	bind 0.0.0.0
 
 	{{APP_TLS}}
@@ -31,7 +31,7 @@ preview.umbradb-tee.zkdojo.com {
 	}
 
 	# Opening a holdings session carries holders' secret keys: only the attested proxy (the :8080 site) may forward it.
-	handle /holdings-rest-api/v1/sessions/open {
+	handle /holdings/sessions/open {
 		respond 404
 	}
 
