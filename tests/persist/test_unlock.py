@@ -118,18 +118,47 @@ class UnlockTests(unittest.TestCase):
         self.assertNotEqual(previous, self.vault.data[KEY])
         self.assertEqual(self.volume.formats, 2)
 
-    def test_reset_commits_zero_first_and_same_id_only_runs_once(self):
+    def test_recovery_without_reset_id_remembers_the_pending_request(self):
         self.start()
         reset = os.urandom(16)
         self.vault.timeout_before = len(self.vault.writes) + 2
         with self.assertRaises(TimeoutError):
             self.start(reset)
-        self.assertEqual(self.vault.data[GENERATION], b"0")
         self.assertNotIn(RESET, self.vault.data)
         self.assertEqual(self.start().number, 1)
-        self.assertEqual(self.start(reset).number, 1)
+        key = self.vault.data[KEY]
         self.assertEqual(self.start(reset).number, 2)
-        self.assertEqual(self.volume.formats, 3)
+        self.assertEqual(self.vault.data[KEY], key)
+        self.assertEqual(self.volume.formats, 2)
+        self.assertEqual(self.vault.data[RESET], reset)
+
+    def test_reset_retry_after_lost_ack_at_every_write(self):
+        self.start()
+        # Reset intent, reset ID, key, key with header digest, generation commit.
+        for offset in range(1, 6):
+            with self.subTest(offset=offset):
+                reset = os.urandom(16)
+                self.vault.timeout_after = len(self.vault.writes) + offset
+                with self.assertRaises(TimeoutError):
+                    self.start(reset)
+                self.start()
+                before = self.volume.formats
+                self.start(reset)
+                self.assertEqual(self.volume.formats, before)
+                self.assertEqual(self.vault.data[RESET], reset)
+
+    def test_rollback_report_during_reset_prevents_format(self):
+        self.start()
+        put = self.vault.put
+
+        def rollback_after_write(label, value):
+            self.vault.rollback = True
+            return put(label, value)
+
+        with mock.patch.object(self.vault, "put", side_effect=rollback_after_write):
+            with self.assertRaises(Refused):
+                self.start(os.urandom(16))
+        self.assertEqual(self.volume.formats, 1)
 
     def test_pending_id_is_replaced_if_pair_did_not_advance(self):
         first = self.start()
@@ -209,7 +238,8 @@ class UnlockTests(unittest.TestCase):
         self.assertEqual(self.volume.formats, 1)
 
     def test_malformed_vault_data_is_never_an_instruction_to_format(self):
-        for invalid in (b"", b"00", b"01", b"0 ", bytes(32), b"1 " + b"a"*32, "0"):
+        for invalid in (b"", b"00", b"01", b"0 ", b"0 " + b"a"*31, b"0 " + b"A"*32,
+                        b"0 " + b"a"*33, bytes(32), b"1 " + b"a"*32, "0"):
             self.vault.data[GENERATION] = invalid
             with self.assertRaises(Refused):
                 self.start()

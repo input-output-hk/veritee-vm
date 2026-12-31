@@ -59,6 +59,20 @@ def fill_filesystem(directory, mapper):
 
 def exercise(volume):
     session = TestVault()
+    # Even an unrecognized disk with just its last sector in use must survive
+    # a first boot with an empty Vault. Clear only our test byte afterwards.
+    with volume.device.open("r+b", buffering=0) as disk:
+        last = disk.seek(-1, os.SEEK_END)
+        assert os.pwrite(disk.fileno(), b"x", last) == 1
+        try:
+            with unlocked(session, volume):
+                raise AssertionError("Initialized a nonempty disk")
+        except Refused as exc:
+            assert "existing volume" in str(exc)
+        assert not session.writes and os.pread(disk.fileno(), 1, last) == b"x"
+        assert os.pwrite(disk.fileno(), b"\0", last) == 1
+    print("Refused to format a nonempty disk without a Vault record", flush=True)
+
     with unlocked(session, volume) as path:
         marker = path / MARKER
         original = marker.stat()
@@ -96,13 +110,21 @@ def exercise(volume):
     print("Rejected a mismatched header digest and reopened existing data", flush=True)
 
     reset_id = secrets.token_bytes(16)
-    with unlocked(session, volume, reset_id) as path:
+    # Lose the guest between the reset intent and recording the last reset ID.
+    # A replacement boot may no longer carry the original VM's request.
+    session.timeout_before = len(session.writes) + 2
+    try:
+        with unlocked(session, volume, reset_id):
+            raise AssertionError("Application started during an interrupted reset")
+    except TimeoutError:
+        pass
+    with unlocked(session, volume) as path:
         assert not (path / "payload").exists()
         assert session.data[KEY] != correct
-        (path / "new").touch()
+        (path / "new").write_bytes(b"written after recovery")
     with unlocked(session, volume, reset_id) as path:
-        assert (path / "new").exists()
-    print("Rotated the volume on reset and ignored the repeated reset ID", flush=True)
+        assert (path / "new").read_bytes() == b"written after recovery"
+    print("Recovered an interrupted reset and retained data when its ID was retried", flush=True)
 
     # Inject a media fault into the disposable backing file while it is closed.
     backing = volume.directory.parent / "test.raw"

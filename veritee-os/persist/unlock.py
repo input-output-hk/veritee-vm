@@ -36,9 +36,16 @@ class Session(Protocol):
         ...
 
 
+def require_current_vault(session):
+    if session.rollback is not False:
+        raise Refused("Vault rollback status is unsafe or unavailable")
+
+
 def store(session, label, value):
+    require_current_vault(session)
     if session.put(label, value) is not True:
         raise Refused(f"Vault did not confirm {label}")
+    require_current_vault(session)
 
 
 @dataclass(frozen=True)
@@ -129,33 +136,38 @@ def unlocked(session: Session, volume, reset_id: bytes | None = None):
     """Yield the mounted volume only after the commit and initial integrity check.
 
     Keys are 32 raw bytes followed by a 32-byte header digest once formatted.
-    Reset IDs are 16 raw bytes. The formatting sentinel is the single byte b'0'.
+    A first format uses b'0'. For a reset the same record carries the ID as
+    b'0 ' followed by 32 lowercase hex digits. The last reset ID is 16 raw bytes.
     """
-    if session.rollback is not False:
-        raise Refused("Vault rollback status is unsafe or unavailable")
+    require_current_vault(session)
     saved, generation, previous = (session.get(label) for label in (KEY, GENERATION, RESET))
-    if session.rollback is not False:
-        raise Refused("Vault rollback reported while reading persist state")
+    require_current_vault(session)
     if any(v is not None and type(v) is not bytes for v in (saved, generation, previous, reset_id)):
         raise Refused("Malformed persist record")
     if saved is not None and len(saved) not in (32, 64):
         raise Refused("Malformed persist key")
     if any(v is not None and len(v) != 16 for v in (previous, reset_id)):
         raise Refused("Malformed reset ID")
-    if generation not in (None, b"0"):
+    # Keep the reset ID in the format intent until the first generation commits.
+    # A replacement VM may have to finish the reset without the original VM tag.
+    pending_reset = None
+    if generation is not None and re.fullmatch(rb"0 [a-f0-9]{32}", generation):
+        pending_reset = bytes.fromhex(generation[2:].decode("ascii"))
+    elif generation not in (None, b"0"):
         current, pending = Generation.parse(generation)
 
-    if reset_id is not None and reset_id != previous:
-        store(session, GENERATION, b"0")
-        store(session, RESET, reset_id)
-        generation = b"0"
+    if reset_id is not None and reset_id not in (previous, pending_reset):
+        store(session, GENERATION, b"0 " + reset_id.hex().encode("ascii"))
+        pending_reset = reset_id
     elif generation is None:
         if saved is not None or previous is not None or not volume.blank():
             raise Refused("Cannot initialize an existing volume without its Vault generation")
         store(session, GENERATION, b"0")
-        generation = b"0"
 
-    fresh = generation == b"0"
+    if pending_reset is not None and pending_reset != previous:
+        store(session, RESET, pending_reset)
+
+    fresh = generation in (None, b"0") or pending_reset is not None
     if fresh:
         key = secrets.token_bytes(32)
         store(session, KEY, key)
