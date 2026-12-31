@@ -64,7 +64,17 @@ def kernel_events():
         os.close(fd)
 
 
-def check_events(fd):
+def mapped_devices(mapper):
+    # Cryptsetup chooses the private name of the lower dm-integrity target.
+    device = mapper.stat().st_rdev
+    crypt = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}").resolve(strict=True)
+    targets = list((crypt / "slaves").iterdir())
+    if len(targets) != 1 or not (targets[0] / "dm/name").is_file():
+        raise Refused("Missing or ambiguous dm-integrity target")
+    return crypt, targets[0]
+
+
+def check_events(fd, mapper):
     while True:
         try:
             event = os.read(fd, 65536)
@@ -74,8 +84,12 @@ def check_events(fd):
             raise Refused("Persist monitor lost kernel records") from error
         if not event:
             raise Refused("Persist monitor lost the kernel event stream")
-        # A Veritee VM has one authenticated data volume. Never log kernel records.
         if b"INTEGRITY AEAD ERROR" in event:
+            # /dev/kmsg is global. Ignore only errors attributed to a different
+            # mapping. An unrecognized error format still stops the application.
+            origin = re.search(rb"device-mapper: crypt: (dm-\d+): INTEGRITY AEAD ERROR", event)
+            if origin and origin[1] not in {os.fsencode(d.name) for d in mapped_devices(mapper)}:
+                continue
             raise Refused("Persist disk integrity failure")
 
 
@@ -150,7 +164,7 @@ class Volume:
                     run("mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard", self.mapper)
                 run("mount", "-t", "ext4", "-o", "nodev,nosuid", self.mapper, self.directory)
                 try:
-                    check_events(self.events)
+                    check_events(self.events, self.mapper)
                     yield self.directory
                 finally:
                     run("umount", self.directory)
@@ -172,14 +186,9 @@ class Volume:
                 run(self.cryptsetup, "close", self.name)
 
     def check_integrity(self):
-        check_events(self.events)
-        # Find the actual dm-integrity target. Cryptsetup chooses its private name.
-        device = self.mapper.stat().st_rdev
-        slaves = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}/slaves")
-        targets = list(slaves.glob("*/dm/name"))
-        if len(targets) != 1:
-            raise Refused("Missing or ambiguous dm-integrity target")
-        status = run("dmsetup", "status", targets[0].read_text().strip())
+        check_events(self.events, self.mapper)
+        _, target = mapped_devices(self.mapper)
+        status = run("dmsetup", "status", (target / "dm/name").read_text().strip())
         # start, length, target, failed authentications, provided sectors, recalc position
         if not re.fullmatch(rb"0 [1-9]\d* integrity 0 [1-9]\d* -\s*", status):
             raise Refused("Persist disk integrity failure or unexpected target state")
@@ -195,7 +204,7 @@ class Volume:
             while True:
                 remaining = max(1, int((deadline - time.monotonic()) * 1000))
                 if poll.poll(remaining):
-                    check_events(self.events)
+                    check_events(self.events, self.mapper)
                 if time.monotonic() >= deadline:
                     self.check_integrity()
                     deadline = time.monotonic() + 1

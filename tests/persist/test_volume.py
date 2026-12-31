@@ -89,9 +89,20 @@ class VolumeTests(unittest.TestCase):
                 volume.watch(ready=lambda: events.append("ready"), stop_consumers=lambda: events.append("stop"))
             self.assertEqual(events, ["ready", "stop"])
 
-    def test_kernel_stream_refuses_authentication_failures_and_lost_records(self):
-        for fault in (b"device-mapper: crypt: dm-0: INTEGRITY AEAD ERROR, sector 5", BrokenPipeError(), b""):
+    def test_kernel_stream_ignores_only_identified_errors_on_other_disks(self):
+        error = b"device-mapper: crypt: dm-%d: INTEGRITY AEAD ERROR, sector 5"
+        mapper = Path("/dev/mapper/test")
+        with mock.patch("persist.volume.mapped_devices", return_value=(Path("dm-1"), Path("dm-0"))):
+            with mock.patch("os.read", side_effect=[error % 10, BlockingIOError()]):
+                check_events(10, mapper)
+            for device in (0, 1):
+                with (mock.patch("os.read", side_effect=[error % 2, error % device, BlockingIOError()]),
+                      self.assertRaises(Refused)):
+                    check_events(10, mapper)
+
+    def test_kernel_stream_refuses_unknown_authentication_failures_and_lost_records(self):
+        for fault in (b"INTEGRITY AEAD ERROR", BrokenPipeError(), b""):
             with mock.patch("os.read", side_effect=[b"unrelated", fault]), self.assertRaises(Refused):
-                check_events(10)
+                check_events(10, Path("/dev/mapper/test"))
         with mock.patch("os.read", side_effect=[b"unrelated", BlockingIOError()]):
-            check_events(10)
+            check_events(10, Path("/dev/mapper/test"))
