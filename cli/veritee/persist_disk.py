@@ -98,21 +98,40 @@ class AzureDisk:
         if read:
             return json.loads(result.stdout)
 
-    def lookup(self):
-        # Also find the canonical resource if its tag was removed or changed.
-        disks = self.az("disk", "list", read=True)
+    def _find_group_and_disk(self):
+        # Check for duplicates across the subscription. Newer Azure CLIs scope
+        # "disk list" to one group, so use Compute for the actual disk state.
+        tagged = self.az("resource", "list", "--resource-type", "Microsoft.Compute/disks",
+                         "--query", f"[?tags.{APP_TAG}=='{self.app_id}'].id", read=True)
+        if any(resource.lower() != self.resource_id.lower() for resource in tagged):
+            raise DiskError("Another disk is tagged with this application ID")
+        if not self.az("group", "exists", "--name", self.group, read=True):
+            if tagged:
+                raise DiskError("Tagged persist disk has no visible resource group")
+            return None, None
+
+        # A retained disk must never be in a group subject to deployment teardown.
+        group = self.az("group", "show", "--name", self.group, read=True)
+        tags = group.get("tags") or {}
+        if (tags.get(APP_TAG) != self.app_id or tags.get("veritee_component") != COMPONENT
+                or "temenos_deployment_id" in tags):
+            raise DiskError("Unexpected persist resource group")
+        disks = self.az("disk", "list", "--resource-group", self.group, read=True)
         matches = [d for d in disks if d["id"].lower() == self.resource_id.lower()
                    or (d.get("tags") or {}).get(APP_TAG) == self.app_id]
         if len(matches) > 1:
             raise DiskError("Multiple disks found for this application ID")
         if not matches:
-            return None
+            return group, None
         disk = matches[0]
         tags = disk.get("tags") or {}
         if (Identity.from_disk(disk).resource_id != self.resource_id.lower()
                 or tags.get(APP_TAG) != self.app_id or tags.get("veritee_component") != COMPONENT):
             raise DiskError("Unexpected persist disk resource or tags")
-        return disk
+        return group, disk
+
+    def lookup(self):
+        return self._find_group_and_disk()[1]
 
     @staticmethod
     def detached(disk):
@@ -121,18 +140,11 @@ class AzureDisk:
             raise DiskError("Persist disk is attached or unavailable")
 
     def prepare(self, name, region, size, recorded):
-        disk = self.lookup()
+        group, disk = self._find_group_and_disk()
         if disk is None:
             if recorded:
                 raise DiskError("Recorded persist disk is missing. Check the inventory before replacing it")
-            # Never put a retained disk into a group subject to deployment teardown.
-            if self.az("group", "exists", "--name", self.group, read=True):
-                group = self.az("group", "show", "--name", self.group, read=True)
-                tags = group.get("tags") or {}
-                if (tags.get(APP_TAG) != self.app_id or tags.get("veritee_component") != COMPONENT
-                        or "temenos_deployment_id" in tags):
-                    raise DiskError("Unexpected persist resource group")
-            else:
+            if group is None:
                 self.az("group", "create", "--name", self.group, "--location", region,
                         "--tags", f"{APP_TAG}={self.app_id}", f"veritee_component={COMPONENT}")
             self.az("disk", "create", "--name", self.name, "--resource-group", self.group,
@@ -146,7 +158,9 @@ class AzureDisk:
         if recorded and identity != recorded:
             raise DiskError("Disk identity differs from inventory")
         self.detached(disk)
-        if (disk["location"].lower() != region.lower().replace(" ", "") or disk["diskSizeGb"] != size
+        # Azure CLI versions use both spellings of the size field.
+        disk_size = disk.get("diskSizeGB", disk.get("diskSizeGb"))
+        if (disk["location"].lower() != region.lower().replace(" ", "") or disk_size != size
                 or disk["sku"]["name"] != "Premium_LRS" or disk.get("maxShares") not in (None, 1)
                 or disk.get("provisioningState") != "Succeeded"):
             raise DiskError("Persist disk region, size, SKU, sharing or provisioning status mismatch")

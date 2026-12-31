@@ -26,11 +26,13 @@ class PersistDiskTests(unittest.TestCase):
         self.azure = {
             "id": self.disk.resource_id, "uniqueId": "c0f1cc19-e0f2-4c7a-b541-7b09ac897af5",
             "tags": {APP_TAG: self.app, "veritee_component": COMPONENT},
-            "location": "eastus", "diskSizeGb": 2, "sku": {"name": "Premium_LRS"},
+            "location": "eastus", "diskSizeGB": 2, "sku": {"name": "Premium_LRS"},
             "maxShares": 1, "diskState": "Unattached", "provisioningState": "Succeeded",
         }
         self.identity = Identity.from_disk(self.azure)
         self.disks = [self.azure]
+        self.group_exists = True
+        self.group_tags = self.azure["tags"].copy()
         self.vm = "/subscriptions/sub/resourceGroups/demo/providers/Microsoft.Compute/virtualMachines/app"
         self.lun = 0
 
@@ -40,10 +42,21 @@ class PersistDiskTests(unittest.TestCase):
         cmd = args[1:-4]
         self.commands.append(cmd)
         result = None
-        if cmd[:2] == ["disk", "list"]:
+        if cmd[:2] == ["resource", "list"]:
+            self.assertIn("Microsoft.Compute/disks", cmd)
+            self.assertIn(self.app, cmd[cmd.index("--query") + 1])
+            result = [d["id"] for d in self.disks if (d.get("tags") or {}).get(APP_TAG) == self.app]
+        elif cmd[:2] == ["disk", "list"]:
+            self.assertTrue(self.group_exists)
+            self.assertEqual(cmd[2:], ["--resource-group", self.disk.group])
             result = self.disks
         elif cmd[:2] == ["group", "exists"]:
-            result = False
+            result = self.group_exists
+        elif cmd[:2] == ["group", "show"]:
+            result = {"tags": self.group_tags}
+        elif cmd[:2] == ["group", "create"]:
+            self.assertFalse(self.group_exists)
+            self.group_exists = True
         elif cmd[:2] == ["disk", "create"]:
             self.disks.append(self.azure)
         elif cmd[:2] == ["disk", "delete"]:
@@ -55,7 +68,7 @@ class PersistDiskTests(unittest.TestCase):
             }]}}
         elif cmd[:3] == ["vm", "disk", "detach"]:
             self.azure.update(managedBy=None, diskState="Unattached")
-        elif cmd[:2] not in (["group", "create"], ["vm", "deallocate"], ["tag", "update"]):
+        elif cmd[:2] not in (["vm", "deallocate"], ["tag", "update"]):
             self.fail(f"unexpected Azure command {cmd[:2]}")
         return SimpleNamespace(stdout=json.dumps(result))
 
@@ -89,6 +102,7 @@ class PersistDiskTests(unittest.TestCase):
 
     def test_new_disk_then_reuse(self):
         self.disks.clear()
+        self.group_exists = False
         for recorded in (None, self.identity):
             self.assertEqual(self.disk.prepare("Test", "East US", 2, recorded), self.identity)
         create, = [c for c in self.commands if c[:2] == ["disk", "create"]]
@@ -96,15 +110,31 @@ class PersistDiskTests(unittest.TestCase):
             self.assertIn(fragment, create)
         self.assertEqual(create[create.index("--max-shares")+1], "1")
 
-    def test_never_create_a_disk_in_an_unrelated_group(self):
-        with mock.patch.object(self.disk, "az", side_effect=[[], True, {"tags": {}}]) as az:
-            with self.assertRaisesRegex(DiskError, "resource group"):
-                self.disk.prepare("Test", "eastus", 2, None)
-        self.assertEqual(az.call_count, 3)
+    def test_accept_older_cli_size_spelling_but_require_a_size(self):
+        self.azure["diskSizeGb"] = self.azure.pop("diskSizeGB")
+        self.assertEqual(self.disk.prepare("Test", "eastus", 2, self.identity), self.identity)
+        del self.azure["diskSizeGb"]
+        with self.assertRaises(DiskError):
+            self.disk.prepare("Test", "eastus", 2, self.identity)
+
+    def test_never_create_or_reuse_a_disk_in_an_unrelated_group(self):
+        for disks in ([], [self.azure]):
+            for tags in ({}, {**self.azure["tags"], "temenos_deployment_id": "wrong"}):
+                self.disks, self.group_tags = disks, tags
+                with self.subTest(existing=bool(disks), tags=tags), self.assertRaisesRegex(DiskError, "resource group"):
+                    self.disk.prepare("Test", "eastus", 2, None)
+        self.assertFalse(any("create" in c for c in self.commands))
+
+    def test_duplicate_tag_in_another_group_prevents_creation(self):
+        self.group_exists = False
+        self.disks = [{**self.azure, "id": "another-group/disk"}]
+        with self.assertRaises(DiskError):
+            self.disk.prepare("Test", "eastus", 2, None)
+        self.assertFalse(any("create" in c for c in self.commands))
 
     def test_bad_inventory_and_ambiguous_or_incompatible_disks(self):
         for changes in [
-            {"tags": {}}, {"location": "westus"}, {"diskSizeGb": 4}, {"maxShares": 2},
+            {"tags": {}}, {"location": "westus"}, {"diskSizeGB": 4}, {"maxShares": 2},
             {"diskState": "Attached"}, {"managedBy": self.vm}, {"sku": {"name": "Standard_LRS"}},
             {"provisioningState": "Failed"}, {"uniqueId": "b0f1cc19-e0f2-4c7a-b541-7b09ac897af5"},
         ]:
@@ -115,7 +145,7 @@ class PersistDiskTests(unittest.TestCase):
             self.disks = matches
             with self.assertRaises(DiskError):
                 self.disk.prepare("Test", "eastus", 2, self.identity)
-        self.assertTrue(all(c[:2] == ["disk", "list"] for c in self.commands))
+        self.assertTrue(all(c[1] in ("list", "show", "exists") for c in self.commands))
 
     def test_reset_waits_for_exact_attachment_then_confirmation(self):
         with mock.patch.object(typer, "confirm") as confirm:
@@ -143,7 +173,7 @@ class PersistDiskTests(unittest.TestCase):
             self.disk.delete(self.identity)
         for _ in range(2):
             self.disk.detach("demo", "app", self.identity)
-        writes = [c[:3] for c in self.commands if c[1] not in ("list", "show")]
+        writes = [c[:3] for c in self.commands if c[1] not in ("list", "show", "exists")]
         self.assertEqual(writes, [["vm", "deallocate", "--ids"], ["vm", "disk", "detach"]])
         self.assertEqual(self.disk.lookup(), self.azure)
 
@@ -152,7 +182,7 @@ class PersistDiskTests(unittest.TestCase):
             self.disks = [{**self.azure, **change}]
             with self.assertRaises(DiskError):
                 self.disk.delete(self.identity)
-        self.assertTrue(all(c[:2] == ["disk", "list"] for c in self.commands))
+        self.assertTrue(all(c[1] in ("list", "show", "exists") for c in self.commands))
 
     def test_delete_recovers_after_azure_success_and_inventory_failure(self):
         record = {**self.identity.record(), "subscription_id": "sub", "deployment_id": self.disk.name}

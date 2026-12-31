@@ -1987,6 +1987,13 @@ def load_tee_measurements(path: Path) -> dict:
     return measurements
 
 
+def checked_persist_profile(input_snapshot: Optional[dict], measurements: dict) -> Optional[str]:
+    profile = (input_snapshot or {}).get("persist_profile")
+    if profile != measurements.get("persist_profile") or profile not in (None, persist_disk.PROFILE):
+        raise DeployerException("Missing or inconsistent persist profile. Repackage with a supported OS")
+    return profile
+
+
 APP_METADATA_FILE = "metadata.json"
 APP_METADATA_FIELDS = (
     "name",
@@ -5126,14 +5133,15 @@ def register_app(
             ), local_registration_profile())
         except (ValueError, KeyError, UnicodeError) as error:
             raise DeployerException(f"Registration preflight failed: {error}") from error
-    if (input_snapshot or {}).get("persist_profile"):
+    pcrs_path, policy_path = resolve_security_files(metadata_file)
+    measurements = load_tee_measurements(pcrs_path)
+    if checked_persist_profile(input_snapshot, measurements):
         app_key = existing_app_key(metadata_file, app_key)
         if app_key is None:
             raise typer.BadParameter("Supply the existing app key used for the persist disk")
     else:
         app_key = resolve_app_key(metadata_file, app_key)
     log.info("Application ID: %s", persist_disk.application_id(None, app_key))
-    pcrs_path, policy_path = resolve_security_files(metadata_file)
     payload = {
         "address": address,
         "attestation_domain_name": attestation_domain_name,
@@ -5141,7 +5149,7 @@ def register_app(
         "metadata_json": metadata_json,
         "tls_mode": tls_mode,
         "tee_measurements": [
-            load_tee_measurements(pcrs_path),
+            measurements,
             load_json_file(policy_path),
         ],
     }
@@ -6314,9 +6322,7 @@ def create_vm(
     except (ValueError, KeyError, UnicodeError, OSError) as error:
         raise DeployerException(f"Deployment input drift: {error}") from error
     packaged_metadata = load_json_file(metadata_file)
-    profile = (input_snapshot or {}).get("persist_profile")
-    if profile != measurements.get("persist_profile") or profile not in (None, persist_disk.PROFILE):
-        raise DeployerException("Missing or inconsistent persist profile. Repackage with a supported OS")
+    profile = checked_persist_profile(input_snapshot, measurements)
     if profile:
         application_id = persist_disk.application_id(application_id, existing_app_key(metadata_file, None))
         capacity = persist_disk.size_gib(resolve_persist_size(persist_size, packaged_metadata))

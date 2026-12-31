@@ -285,6 +285,39 @@ class PackagingValidationTests(unittest.TestCase):
         key.assert_not_called()
         post.assert_not_called()
 
+    def test_external_disk_registration_requires_consistent_profile_and_existing_key(self):
+        metadata = self.snapshot()
+        (metadata.parent / "policy.json").write_text("{}")
+        snapshot = metadata.parent / validation.SNAPSHOT_FILE
+        inputs = json.loads(snapshot.read_bytes())
+        pcrs = metadata.parent / "pcrs.json"
+        measurements = json.loads(pcrs.read_bytes())
+        profile = cli.persist_disk.PROFILE
+        options = dict(metadata_path=metadata, app_dir=self.app, tls_mode="internal",
+                       endpoint="https://warden.example/dapps/register", address="203.0.113.10",
+                       attestation_domain_name="att.example", poll=False)
+        with (mock.patch.dict(os.environ, {}, clear=True),
+              mock.patch.object(cli, "resolve_app_key", side_effect=AssertionError("generated a new identity")),
+              mock.patch.object(cli, "post_warden_json_response",
+                                return_value=(202, {"job_id": "test", "status_url": "/jobs/test"})) as post):
+            for package, measured in [(None, profile), (profile, None), ("unknown", "unknown")]:
+                with self.subTest(package=package, measured=measured):
+                    if package is None:
+                        snapshot.unlink()
+                    else:
+                        snapshot.write_text(json.dumps({**inputs, "persist_profile": package}))
+                    pcrs.write_text(json.dumps({**measurements, "persist_profile": measured}))
+                    with self.assertRaisesRegex(cli.DeployerException, "persist profile"):
+                        cli.register_app(**options)
+            snapshot.write_text(json.dumps({**inputs, "persist_profile": profile}))
+            pcrs.write_text(json.dumps({**measurements, "persist_profile": profile}))
+            with self.assertRaisesRegex(cli.typer.BadParameter, "existing app key"):
+                cli.register_app(**options)
+            post.assert_not_called()
+            cli.register_app(**options, app_key="fixture-only-key")
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[1]["tee_measurements"][0]["persist_profile"], profile)
+
     def test_guest_parser_matches_actual_released_awk_including_crlf(self):
         script = (ROOT / "veritee-os/app-disk/run.d/main").read_text()
         awk = script.split("site_host() {", 1)[1].split("awk '", 1)[1].split("' Caddyfile.template", 1)[0]
